@@ -1,5 +1,7 @@
 ﻿# Kit para duplicar pendrives de musica
 
+[![CI](https://github.com/leonccunha21/pendrive-music-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/leonccunha21/pendrive-music-kit/actions/workflows/ci.yml)
+
 Kit portatil para copiar uma colecao de musica (milhares de MP3) para varios
 pendrives de 16 GB, com **copia unica** para o SSD e gravacao **em paralelo**,
 mostrando porcentagem, velocidade e tempo restante.
@@ -197,3 +199,6 @@ para verificar. Em lotes de 4 a 6 pendrives, 10 pendrives ficam em ~1h30 a 2h.
   arquivos, o pendrive pode ser falsificado/defeituoso. Troque-o.
 - **Formatar nao funciona**: use `FORMATAR-COMO-ADMIN.bat` e aceite o pedido de
   permissao do Windows.
+## Licenca
+
+[MIT](LICENSE)

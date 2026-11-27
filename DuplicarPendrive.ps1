@@ -894,7 +894,6 @@ function Invoke-Verificar {
     Write-Secao 'VERIFICAR PENDRIVES'
 
     if (-not (Test-Path -LiteralPath $script:Manifest)) { throw 'Manifesto nao encontrado. Rode Preparar primeiro.' }
-    $tamMestre = Get-TamanhoMestre
 
     if ($Drives.Count -gt 0) { $letras = Normalizar-Letras $Drives } else { $letras = Select-Destinos '' }
 
