@@ -13,12 +13,18 @@ jobs:
       - name: Syntax check
         shell: pwsh
         run: |
-          $errors = $null
-          $tokens = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/DuplicarPendrive.ps1", [ref]$tokens, [ref]$errors)
-          if ($errors.Count -gt 0) {
-            $errors | ForEach-Object { Write-Error $_.Message }
-            exit 1
+          $arquivos = @(
+            "$PWD/DuplicarPendrive.ps1",
+            "$PWD/PS2/DuplicarPendrivePS2.ps1"
+          )
+          foreach ($arq in $arquivos) {
+            $errors = $null
+            $tokens = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($arq, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error ("{0}: {1}" -f $arq, $_.Message) }
+              exit 1
+            }
           }
           Write-Host "Syntax OK"
 
@@ -31,7 +37,7 @@ jobs:
       - name: PSScriptAnalyzer
         shell: pwsh
         run: |
-          $results = Invoke-ScriptAnalyzer -Path ./DuplicarPendrive.ps1 -Settings ./PSScriptAnalyzerSettings.psd1 -Severity Warning,Error
+          $results = Invoke-ScriptAnalyzer -Path @('./DuplicarPendrive.ps1', './PS2/DuplicarPendrivePS2.ps1') -Settings ./PSScriptAnalyzerSettings.psd1 -Severity Warning,Error
           if ($results) {
             $results | Format-Table -AutoSize
             throw "PSScriptAnalyzer encontrou problemas."

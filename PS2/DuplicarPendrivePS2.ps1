@@ -1,0 +1,1947 @@
+#Requires -Version 5.1
+<#
+  DuplicarPendrivePS2.ps1 - kit para gravar jogos de PS2 (OPL) em varios pendrives.
+
+  O que ele faz:
+    1) Copia a pasta de jogos UMA vez para o SSD (pasta mestre) ou usa uma
+       pasta que ja existe no computador.
+    2) Grava os jogos em varios pendrives FAT32 ao mesmo tempo, dentro da
+       pasta DVD (configuravel), mostrando porcentagem, velocidade e tempo.
+    3) Confere arquivo por arquivo (tamanho + SHA256).
+    4) Testa pendrive (velocidade e integridade) e formata em FAT32/MBR.
+
+  Requisitos do PS2/OPL:
+    - Pendrive em FAT32 (particao MBR).
+    - Jogos em ISO ou ZSO dentro da pasta DVD.
+    - Arquivos maiores que 4 GB NAO cabem em FAT32. Converta esses jogos
+      para USBExtreme (OPLUtil/USBUtil) ou use exFAT (OPL 1.2+).
+
+  Uso normal: clique duas vezes em ABRIR-KIT-PS2.bat e use o menu.
+
+  Uso avancado (linha de comando):
+    .\DuplicarPendrivePS2.ps1 -Modo Preparar -Origem E:\
+    .\DuplicarPendrivePS2.ps1 -Modo Preparar -Master D:\JogosPS2
+    .\DuplicarPendrivePS2.ps1 -Modo Gravar -Drives F,G,H -Paralelo 3 -Verificar Completa
+    .\DuplicarPendrivePS2.ps1 -Modo Gravar -PastaDestino DVD
+    .\DuplicarPendrivePS2.ps1 -Modo Verificar -Drives F,G
+    .\DuplicarPendrivePS2.ps1 -Modo Testar -Drives F -TesteMB 256
+    .\DuplicarPendrivePS2.ps1 -Modo Formatar -Drives F,G      (como Administrador)
+    .\DuplicarPendrivePS2.ps1 -Modo Status
+    .\DuplicarPendrivePS2.ps1 -Modo Checagem
+    .\DuplicarPendrivePS2.ps1 -Modo Diagnostico
+
+  -Simular mostra o que seria feito, sem copiar/formatar.
+  -Forcar  nao pede confirmacao (use com cuidado).
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('Menu','Preparar','Gravar','Verificar','Testar','Formatar','Status','Diagnostico','Checagem','Ajuda')]
+    [string]$Modo = 'Menu',
+    [string]$Origem = '',
+    [string]$Master = '',
+    [string]$PastaDestino = '',
+    [string[]]$Drives = @(),
+    [int]$Paralelo = 0,
+    [ValidateSet('Auto','Nenhuma','Rapida','Completa')]
+    [string]$Verificar = 'Auto',
+    [int]$TesteMB = 256,
+    [switch]$TesteCapacidade,
+    [switch]$Forcar,
+    [switch]$Simular
+)
+
+$ErrorActionPreference = 'Stop'
+
+$script:Root = $PSScriptRoot
+if (-not $script:Root) { $script:Root = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $script:Root) { $script:Root = (Get-Location).Path }
+$script:LogDir = Join-Path $script:Root 'logs'
+$script:ConfigPath = Join-Path $script:Root 'config.ini'
+$script:Manifest = Join-Path $script:Root 'manifest.csv'
+$script:ListaOrigem = Join-Path $script:Root 'lista_origem.csv'
+$script:ManifestAtivo = ''
+$script:TamanhoAtivo = 0L
+$script:Falhas = 0
+$script:Version = '1.0.0'
+$script:LimiteFAT32 = 4294967295L
+if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
+
+# ----------------------------------------------------------------------------
+#  Texto, formatacao e nomes
+# ----------------------------------------------------------------------------
+
+function Write-Secao([string]$t) {
+    Write-Host ''
+    Write-Host ('=' * 72) -ForegroundColor DarkCyan
+    Write-Host (" " + $t) -ForegroundColor Cyan
+    Write-Host ('=' * 72) -ForegroundColor DarkCyan
+}
+
+function Write-Item([string]$t, [string]$cor = 'Gray') { Write-Host ("  " + $t) -ForegroundColor $cor }
+
+function Format-GB([double]$bytes) {
+    if ([math]::Abs($bytes) -ge 1GB) { return ('{0:N2} GB' -f ($bytes / 1GB)) }
+    return ('{0:N0} MB' -f ($bytes / 1MB))
+}
+
+function Format-Tempo([double]$seg) {
+    if ($seg -lt 0 -or [double]::IsNaN($seg)) { return '--' }
+    if ($seg -ge 3600) { return ('{0}h{1:00}' -f [int][math]::Floor($seg / 3600), [int](($seg % 3600) / 60)) }
+    return ('{0}m{1:00}s' -f [int][math]::Floor($seg / 60), [int]($seg % 60))
+}
+
+function Test-Admin {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $pr = New-Object Security.Principal.WindowsPrincipal($id)
+    return $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Normalize-PastaDestino([string]$nome) {
+    $n = ([string]$nome).Trim()
+    $n = $n.Trim('\', '/')
+    if (-not $n) { return 'DVD' }
+    if ($n -match '[<>:"/\\|?*\x00-\x1F]') { throw "Nome de pasta invalido: '$nome' (nao use \\ / : * ? `" < > |)" }
+    if ($n -in @('.', '..')) { throw "Nome de pasta invalido: '$nome'" }
+    if ($n.EndsWith(' ') -or $n.EndsWith('.')) { throw "Nome de pasta invalido: '$nome' (nao termine com espaco ou ponto)" }
+    if ($n.Length -gt 64) { throw "Nome de pasta muito longo: '$nome'" }
+    return $n
+}
+
+function Get-NomeDestinoSeguro([string]$nome) {
+    $n = ([string]$nome).Trim()
+    $n = $n -replace '[<>:"/\\|?*\x00-\x1F]', '_'
+    $n = $n.TrimEnd('.', ' ')
+    if (-not $n) { $n = 'jogo' }
+    $base = [IO.Path]::GetFileNameWithoutExtension($n)
+    $ext = [IO.Path]::GetExtension($n)
+    if (-not $base) { $base = 'jogo' }
+    if ($base -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$') { $base = '_' + $base }
+    if ($base.Length -gt 200) { $base = $base.Substring(0, 200).TrimEnd() }
+    return ($base + $ext)
+}
+
+# ----------------------------------------------------------------------------
+#  Configuracao (config.ini na pasta do kit)
+# ----------------------------------------------------------------------------
+
+$script:DesktopPath = [Environment]::GetFolderPath('Desktop')
+
+function Get-Config {
+    $cfg = [ordered]@{
+        Master       = (Join-Path $script:DesktopPath 'PS2Master')
+        PastaDestino = 'DVD'
+        Verificar    = 'Completa'
+        Paralelo     = '4'
+        NomeVolume   = 'PS2'
+    }
+    $chaves = @{
+        'master'       = 'Master'
+        'pastadestino' = 'PastaDestino'
+        'verificar'    = 'Verificar'
+        'paralelo'     = 'Paralelo'
+        'nomevolume'   = 'NomeVolume'
+    }
+    if (Test-Path -LiteralPath $script:ConfigPath) {
+        foreach ($linha in (Get-Content -LiteralPath $script:ConfigPath -ErrorAction SilentlyContinue)) {
+            $t = ([string]$linha).Trim()
+            if (-not $t -or $t.StartsWith('#') -or $t.StartsWith(';')) { continue }
+            $pos = $t.IndexOf('=')
+            if ($pos -gt 0) {
+                $k = $t.Substring(0, $pos).Trim()
+                $v = $t.Substring($pos + 1).Trim()
+                $canon = $chaves[$k.ToLowerInvariant()]
+                if ($canon) { $cfg[$canon] = $v }
+            }
+        }
+    }
+    return $cfg
+}
+
+function Save-Config($cfg) {
+    $linhas = @(
+        '# Configuracao do kit PS2. Pode editar com o Bloco de Notas.',
+        '# Master       = pasta no SSD onde ficam os jogos (mestre)',
+        '# PastaDestino = pasta criada no pendrive (padrao DVD)',
+        '# Verificar    = Completa, Rapida ou Nenhuma',
+        '# Paralelo     = quantos pendrives gravar ao mesmo tempo (1 a 8)',
+        '# NomeVolume   = nome do pendrive ao formatar (ate 11 caracteres)'
+    )
+    foreach ($k in @($cfg.Keys)) { $linhas += ("{0}={1}" -f $k, $cfg[$k]) }
+    Set-Content -LiteralPath $script:ConfigPath -Value $linhas -Encoding UTF8
+}
+
+$script:Cfg = Get-Config
+if (-not $Master) { $Master = [string]$script:Cfg['Master'] }
+if (-not $Master) { $Master = Join-Path $script:DesktopPath 'PS2Master' }
+if ($Master.Length -gt 3) { $Master = $Master.TrimEnd('\') }
+if (-not $PastaDestino) { $PastaDestino = [string]$script:Cfg['PastaDestino'] }
+if (-not $PastaDestino) { $PastaDestino = 'DVD' }
+try { $PastaDestino = Normalize-PastaDestino $PastaDestino }
+catch {
+    Write-Item ("AVISO: " + $_.Exception.Message + " Usando DVD.") 'Yellow'
+    $PastaDestino = 'DVD'
+}
+$script:PastaDestino = $PastaDestino
+
+$script:NomeVolume = [string]$script:Cfg['NomeVolume']
+if (-not $script:NomeVolume) { $script:NomeVolume = 'PS2' }
+$script:NomeVolume = ($script:NomeVolume -replace '[^A-Za-z0-9 _-]', '').Trim()
+if (-not $script:NomeVolume) { $script:NomeVolume = 'PS2' }
+if ($script:NomeVolume.Length -gt 11) { $script:NomeVolume = $script:NomeVolume.Substring(0, 11).Trim() }
+
+if ($Verificar -eq 'Auto') {
+    switch (([string]$script:Cfg['Verificar']).ToLowerInvariant()) {
+        'nenhuma' { $Verificar = 'Nenhuma' }
+        'rapida' { $Verificar = 'Rapida' }
+        'completa' { $Verificar = 'Completa' }
+        default { $Verificar = 'Completa' }
+    }
+}
+if ($Paralelo -le 0) {
+    $Paralelo = 0
+    [void][int]::TryParse([string]$script:Cfg['Paralelo'], [ref]$Paralelo)
+    if ($Paralelo -le 0) { $Paralelo = 4 }
+}
+if ($Paralelo -gt 8) { $Paralelo = 8 }
+if (-not (Test-Path -LiteralPath $script:ConfigPath)) { Save-Config $script:Cfg }
+
+# ----------------------------------------------------------------------------
+#  Unidades e selecao
+# ----------------------------------------------------------------------------
+
+function Get-VolumesRemoviveis {
+    $lista = @()
+    $vols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveType -eq 'Removable' -and $_.DriveLetter })
+    foreach ($v in ($vols | Sort-Object DriveLetter)) {
+        $p = Get-Partition -DriveLetter $v.DriveLetter -ErrorAction SilentlyContinue
+        $d = if ($p) { Get-Disk -Number $p.DiskNumber -ErrorAction SilentlyContinue } else { $null }
+        $lista += [pscustomobject]@{
+            Letra    = [string]$v.DriveLetter
+            Rotulo   = [string]$v.FileSystemLabel
+            FS       = [string]$v.FileSystem
+            Bytes    = [int64]$v.Size
+            Livre    = [int64]$v.SizeRemaining
+            Disco    = if ($p) { [int]$p.DiskNumber } else { -1 }
+            OffsetMB = if ($p) { [int][math]::Round($p.Offset / 1MB) } else { -1 }
+            Modelo   = if ($d) { [string]$d.FriendlyName } else { '' }
+            Saude    = if ($d) { [string]$d.HealthStatus } else { '' }
+        }
+    }
+    return $lista
+}
+
+function Get-TodasVolumes {
+    $lista = @()
+    foreach ($v in (Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.Size -gt 256MB } | Sort-Object DriveLetter)) {
+        $lista += [pscustomobject]@{
+            Letra  = [string]$v.DriveLetter
+            Rotulo = [string]$v.FileSystemLabel
+            FS     = [string]$v.FileSystem
+            Bytes  = [int64]$v.Size
+            Livre  = [int64]$v.SizeRemaining
+            Tipo   = [string]$v.DriveType
+        }
+    }
+    return $lista
+}
+
+function Normalizar-Letras($lista) {
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($x in @($lista)) {
+        foreach ($y in ([string]$x -split ',')) {
+            $t = $y.Trim().TrimEnd(':','\').ToUpper()
+            if ($t -and -not $out.Contains($t)) { $out.Add($t) }
+        }
+    }
+    return $out.ToArray()
+}
+
+function Select-Origem {
+    param([string]$Letra = '')
+
+    if ($Letra) {
+        $l = $Letra.Trim().TrimEnd(':','\').ToUpper()
+        if ($l -notmatch '^[A-Z]$') { throw "Letra de origem invalida: '$Letra'" }
+        $v = Get-Volume -DriveLetter $l -ErrorAction SilentlyContinue
+        if (-not $v) { throw "Unidade de origem $l`: nao encontrada." }
+        return ($l + ':\')
+    }
+
+    $vols = @(Get-TodasVolumes)
+    if ($vols.Count -eq 0) { throw 'Nenhuma unidade encontrada.' }
+
+    $sugestao = -1
+    for ($i = 0; $i -lt $vols.Count; $i++) {
+        $v = $vols[$i]
+        $usado = $v.Bytes - $v.Livre
+        if ($v.Tipo -eq 'Removable' -and $usado -gt 1GB -and ($sugestao -lt 0 -or $usado -gt ($vols[$sugestao].Bytes - $vols[$sugestao].Livre))) { $sugestao = $i }
+    }
+
+    Write-Host ''
+    Write-Host '  De qual unidade vamos copiar os jogos?' -ForegroundColor Cyan
+    Write-Host ('  {0,-3} {1,-5} {2,-16} {3,-7} {4,9} {5,9}  {6}' -f '#','Letra','Rotulo','FS','Usado','Livre','Tipo')
+    for ($i = 0; $i -lt $vols.Count; $i++) {
+        $v = $vols[$i]
+        $marca = if ($i -eq $sugestao) { '  <== provavel' } else { '' }
+        Write-Host ('  {0,-3} {1,-5} {2,-16} {3,-7} {4,7:N1}GB {5,7:N1}GB  {6}{7}' -f ($i + 1), ($v.Letra + ':'), $v.Rotulo, $v.FS, (($v.Bytes - $v.Livre) / 1GB), ($v.Livre / 1GB), $v.Tipo, $marca)
+    }
+    Write-Host ''
+    $padrao = if ($sugestao -ge 0) { [string]($sugestao + 1) } else { '' }
+    $resp = Read-Host ("  Numero ou letra da origem" + $(if ($padrao) { " [Enter = $padrao]" } else { '' }))
+    if (-not $resp) { $resp = $padrao }
+    if (-not $resp) { throw 'Nenhuma origem escolhida.' }
+
+    $resp = $resp.Trim()
+    $letraFinal = ''
+    if ($resp -match '^\d+$') {
+        $idx = [int]$resp - 1
+        if ($idx -lt 0 -or $idx -ge $vols.Count) { throw 'Numero fora da lista.' }
+        $letraFinal = $vols[$idx].Letra
+    } else {
+        $letraFinal = $resp.TrimEnd(':','\').ToUpper()
+    }
+    if ($letraFinal -notmatch '^[A-Z]$') { throw "Origem invalida: '$resp'" }
+    if (-not (Get-Volume -DriveLetter $letraFinal -ErrorAction SilentlyContinue)) { throw "Unidade $letraFinal`: nao encontrada." }
+    return ($letraFinal + ':\')
+}
+
+function Select-Destinos {
+    param([string]$OrigemLetra = '')
+
+    $masterLetra = ''
+    if ($Master -and $Master.Length -ge 1) { $masterLetra = $Master.Substring(0, 1).ToUpper() }
+    $vols = @(Get-VolumesRemoviveis | Where-Object { $_.Letra -ne $OrigemLetra -and $_.Letra -ne $masterLetra })
+    if ($vols.Count -eq 0) { throw 'Nenhum pendrive removivel encontrado. Conecte os pendrives e tente de novo.' }
+
+    Write-Host ''
+    Write-Host '  Pendrives conectados:' -ForegroundColor Cyan
+    Write-Host ('  {0,-3} {1,-5} {2,-16} {3,-7} {4,9} {5,9}  {6}' -f '#','Letra','Rotulo','FS','Usado','Livre','Modelo')
+    for ($i = 0; $i -lt $vols.Count; $i++) {
+        $v = $vols[$i]
+        Write-Host ('  {0,-3} {1,-5} {2,-16} {3,-7} {4,7:N1}GB {5,7:N1}GB  {6}' -f ($i + 1), ($v.Letra + ':'), $v.Rotulo, $v.FS, (($v.Bytes - $v.Livre) / 1GB), ($v.Livre / 1GB), $v.Modelo)
+    }
+    Write-Host ''
+    $resp = Read-Host '  Numeros (ex: 1,2,3), letras (ex: F,G) ou T para todos [T]'
+    if (-not $resp) { $resp = 'T' }
+    $resp = $resp.Trim()
+
+    $letras = New-Object System.Collections.Generic.List[string]
+    if ($resp -match '^[Tt]$') {
+        foreach ($v in $vols) { if (-not $letras.Contains($v.Letra)) { $letras.Add($v.Letra) } }
+    } else {
+        foreach ($tok in ($resp -split ',')) {
+            $t = $tok.Trim()
+            if (-not $t) { continue }
+            if ($t -match '^\d+$') {
+                $idx = [int]$t - 1
+                if ($idx -lt 0 -or $idx -ge $vols.Count) { throw "Numero fora da lista: $t" }
+                if (-not $letras.Contains($vols[$idx].Letra)) { $letras.Add($vols[$idx].Letra) }
+            } else {
+                $l = $t.TrimEnd(':','\').ToUpper()
+                if ($l -notmatch '^[A-Z]$') { throw "Opcao invalida: $t" }
+                if (-not $letras.Contains($l)) { $letras.Add($l) }
+            }
+        }
+    }
+    if ($letras.Count -eq 0) { throw 'Nenhum pendrive escolhido.' }
+    return $letras.ToArray()
+}
+
+function Assert-DestinoSeguro([string]$Letra) {
+    $l = $Letra.Trim().TrimEnd(':','\').ToUpper()
+    if ($l -notmatch '^[A-Z]$') { throw "Letra invalida: '$Letra'" }
+    if ($l -eq $env:SystemDrive.Substring(0, 1).ToUpper()) { throw "$l`: e a unidade do sistema." }
+    $v = Get-Volume -DriveLetter $l -ErrorAction SilentlyContinue
+    if (-not $v) { throw "Unidade $l`: nao encontrada." }
+    if ($v.DriveType -ne 'Removable') { throw "$l`: nao e removivel (nao parece pendrive)." }
+    $p = Get-Partition -DriveLetter $l -ErrorAction SilentlyContinue
+    if (-not $p) { throw "$l`: sem particao." }
+    $d = Get-Disk -Number $p.DiskNumber -ErrorAction SilentlyContinue
+    if (-not $d) { throw "$l`: disco nao encontrado." }
+    if ($d.IsBoot -or $d.IsSystem) { throw "$l`: disco de boot/sistema." }
+    if ($d.Size -gt 256GB) { throw "$l`: grande demais para pendrive." }
+    if ($Master -and $l -eq $Master.Substring(0, 1).ToUpper()) { throw "$l`: e a unidade do mestre." }
+    return [pscustomobject]@{
+        Letra = $l; Volume = $v; Disco = $d; Capacidade = [int64]$v.Size; Livre = [int64]$v.SizeRemaining
+        OffsetMB = if ($p) { [int][math]::Round($p.Offset / 1MB) } else { -1 }; FS = [string]$v.FileSystem
+    }
+}
+
+function Assert-FAT32($info) {
+    if ([string]$info.FS -ne 'FAT32') {
+        throw ("{0}: o pendrive esta em {1}. Para PS2/OPL ele precisa ser FAT32. Use a opcao 5 (Formatar FAT32/MBR) ou FORMATAR-COMO-ADMIN-PS2.bat." -f $info.Letra, $info.FS)
+    }
+}
+
+function Get-PastaDestinoPendrive([string]$Letra) {
+    $l = $Letra.Trim().TrimEnd(':','\').ToUpper()
+    return (Join-Path ($l + ':\') $script:PastaDestino)
+}
+
+# ----------------------------------------------------------------------------
+#  Manifesto do mestre
+# ----------------------------------------------------------------------------
+
+function New-Manifesto {
+    param([string]$Raiz, [switch]$Silencioso)
+    $todos = @(Get-ChildItem -LiteralPath $Raiz -Recurse -File -Force -ErrorAction SilentlyContinue)
+    $validos = @($todos | Where-Object {
+        $_.Name -notin @('desktop.ini', 'thumbs.db') -and
+        ($_.FullName.Substring($Raiz.Length).TrimStart('\').Split('\')[0] -notin @('System Volume Information', '$RECYCLE.BIN'))
+    })
+    $lista = New-Object System.Collections.Generic.List[object]
+    $i = 0
+    $total = $validos.Count
+    foreach ($f in $validos) {
+        $i++
+        $rel = $f.FullName.Substring($Raiz.Length).TrimStart('\')
+        $lista.Add([pscustomobject]@{ Path = $rel; Length = $f.Length; Hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash })
+        if (-not $Silencioso -and ($i % 5 -eq 0 -or $i -eq $total)) {
+            Write-Host ("`r  gerando manifesto {0,5}/{1} arquivos  " -f $i, $total) -NoNewline
+        }
+    }
+    if (-not $Silencioso) { Write-Host '' }
+    $lista | Export-Csv -LiteralPath $script:Manifest -NoTypeInformation -Encoding UTF8
+    return $lista.Count
+}
+
+function Get-TamanhoMestre {
+    if (-not (Test-Path -LiteralPath $script:Manifest)) { throw "Manifesto nao encontrado: $($script:Manifest)" }
+    $t = 0L
+    foreach ($r in (Import-Csv -LiteralPath $script:Manifest)) { $t += [int64]$r.Length }
+    return $t
+}
+
+function Test-MestreConsistente {
+    $rows = @(Import-Csv -LiteralPath $script:Manifest)
+    $esperado = 0L
+    foreach ($r in $rows) { $esperado += [int64]$r.Length }
+    $real = 0L
+    $count = 0
+    Get-ChildItem -LiteralPath $Master -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -notin @('desktop.ini', 'thumbs.db') -and
+        ($_.FullName.Substring($Master.Length).TrimStart('\').Split('\')[0] -notin @('System Volume Information', '$RECYCLE.BIN'))
+    } | ForEach-Object { $real += $_.Length; $count++ }
+    if ($count -ne $rows.Count -or $real -ne $esperado) {
+        throw ("Mestre inconsistente com o manifesto: {0} arquivo(s)/{1} no disco vs {2} arquivo(s)/{3} no manifesto. Rode 'Preparar' ou 'Recriar manifesto'." -f $count, (Format-GB $real), $rows.Count, (Format-GB $esperado))
+    }
+}
+
+function Get-MapaDestino {
+    param([string]$ManifestPath = $script:Manifest)
+    if (-not (Test-Path -LiteralPath $ManifestPath)) { throw "Manifesto nao encontrado: $ManifestPath" }
+    $rows = @(Import-Csv -LiteralPath $ManifestPath)
+    $usados = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $itens = New-Object System.Collections.Generic.List[object]
+    $grandes = New-Object System.Collections.Generic.List[object]
+    $ignorados = New-Object System.Collections.Generic.List[object]
+
+    foreach ($r in $rows) {
+        $len = [int64]$r.Length
+        $rel = [string]$r.Path
+        $nomeOriginal = [IO.Path]::GetFileName($rel)
+        if ($nomeOriginal -match '^ul\.') {
+            $ignorados.Add([pscustomobject]@{ Path = $rel; Length = $len })
+            continue
+        }
+        if ($len -gt $script:LimiteFAT32) {
+            $grandes.Add([pscustomobject]@{ Path = $rel; Length = $len })
+            continue
+        }
+        $nome = Get-NomeDestinoSeguro $nomeOriginal
+        $final = $nome
+        if ($usados.Contains($final)) {
+            $base = [IO.Path]::GetFileNameWithoutExtension($nome)
+            $ext = [IO.Path]::GetExtension($nome)
+            $n = 2
+            do {
+                $final = ("{0} ({1}){2}" -f $base, $n, $ext)
+                $n++
+            } while ($usados.Contains($final))
+        }
+        [void]$usados.Add($final)
+        $itens.Add([pscustomobject]@{
+            Path   = (Join-Path $script:PastaDestino $final)
+            Origem = $rel
+            Length = $len
+            Hash   = [string]$r.Hash
+        })
+    }
+    return [pscustomobject]@{
+        Itens         = $itens.ToArray()
+        Grandes       = $grandes.ToArray()
+        Ignorados     = $ignorados.ToArray()
+        TotalArquivos = $rows.Count
+    }
+}
+
+function Save-ManifestoAtivo($itens, [string]$caminho) {
+    if (@($itens).Count -eq 0) { throw 'Nenhum jogo para gravar.' }
+    @($itens) | Export-Csv -LiteralPath $caminho -NoTypeInformation -Encoding UTF8
+    $script:ManifestAtivo = $caminho
+    $script:TamanhoAtivo = Get-TamanhoItens $itens
+}
+
+function Get-TamanhoItens($itens) {
+    $t = 0L
+    foreach ($i in @($itens)) { $t += [int64]$i.Length }
+    return $t
+}
+
+function Get-Faltante([string]$Letra) {
+    if (-not $script:ManifestAtivo) { throw 'Manifesto de gravacao nao definido.' }
+    $raiz = $Letra + ':\'
+    $rows = @(Import-Csv -LiteralPath $script:ManifestAtivo)
+    $mapa = @{}
+    $pasta = Join-Path $raiz $script:PastaDestino
+    if (Test-Path -LiteralPath $pasta) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $pasta -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+            $mapa[$f.FullName.Substring($raiz.Length)] = [int64]$f.Length
+        }
+    }
+    $n = 0
+    $b = 0L
+    foreach ($r in $rows) {
+        $rel = [string]$r.Path
+        $len = [int64]$r.Length
+        if ($mapa.ContainsKey($rel) -and [int64]$mapa[$rel] -eq $len) { continue }
+        $n++
+        $b += $len
+    }
+    return [pscustomobject]@{ Faltando = $n; Bytes = $b }
+}
+
+function Get-TamanhoPasta([string]$Letra) {
+    $pasta = Get-PastaDestinoPendrive $Letra
+    if (-not (Test-Path -LiteralPath $pasta)) { return 0L }
+    $t = 0L
+    foreach ($f in @(Get-ChildItem -LiteralPath $pasta -Recurse -File -Force -ErrorAction SilentlyContinue)) { $t += $f.Length }
+    return $t
+}
+
+# ----------------------------------------------------------------------------
+#  Motor de copia (roda em segundo plano, um por pendrive)
+# ----------------------------------------------------------------------------
+
+$script:CopyEngine = {
+    param($ListaPath, $SourceRoot, $DestRoot, $ProgPath, $LogPath, $OutPath, $Mirror, $MirrorScope, $MaxFileSize)
+    $ErrorActionPreference = 'Continue'
+    $raiz = $DestRoot
+    if (-not $raiz.EndsWith('\')) { $raiz = $raiz + '\' }
+    $dirsExcl = @('System Volume Information', '$RECYCLE.BIN')
+    $arqExcl = @('desktop.ini', 'thumbs.db')
+    $rows = @(Import-Csv -LiteralPath $ListaPath)
+    $total = 0L
+    foreach ($r in $rows) { $total += [int64]$r.Length }
+
+    $erros = New-Object System.Collections.Generic.List[string]
+    $apagados = 0
+    $copiados = 0
+    $pulados = 0
+    $feito = 0L
+
+    if ($Mirror) {
+        $esperados = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($r in $rows) { [void]$esperados.Add([string]$r.Path) }
+        $varredura = $raiz
+        if ($MirrorScope) { $varredura = Join-Path $raiz $MirrorScope }
+        if (Test-Path -LiteralPath $varredura) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $varredura -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+                $rel = $f.FullName.Substring($raiz.Length)
+                if ($arqExcl -contains $f.Name) { continue }
+                if ($dirsExcl -contains $rel.Split('\')[0]) { continue }
+                if (-not $esperados.Contains($rel)) {
+                    try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $apagados++ }
+                    catch { $erros.Add(("apagar {0}: {1}" -f $rel, $_.Exception.Message)) }
+                }
+            }
+            foreach ($d in @(Get-ChildItem -LiteralPath $varredura -Recurse -Directory -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)) {
+                $rel = $d.FullName.Substring($raiz.Length)
+                if ($dirsExcl -contains $rel.Split('\')[0]) { continue }
+                try {
+                    if (-not (Get-ChildItem -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $d.FullName -Force -ErrorAction Stop }
+                } catch { }
+            }
+        }
+    }
+
+    $buf = New-Object byte[] (1MB)
+    Set-Content -LiteralPath $ProgPath -Value ("0|$total|0|$total") -Encoding ASCII
+    $i = 0
+    foreach ($r in $rows) {
+        $i++
+        $len = [int64]$r.Length
+        if ($MaxFileSize -gt 0 -and $len -gt $MaxFileSize) {
+            $erros.Add(("{0}: {1:N2} GB - maior que o limite de 4 GB do FAT32" -f $r.Path, ($len / 1GB)))
+            continue
+        }
+        $origemRel = [string]$r.Path
+        if ($r.PSObject.Properties['Origem'] -and $r.Origem) { $origemRel = [string]$r.Origem }
+        $dst = Join-Path $raiz ([string]$r.Path)
+        $ok = $false
+        if (Test-Path -LiteralPath $dst) {
+            $fi = Get-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue
+            if ($fi -and $fi.Length -eq $len) { $ok = $true }
+        }
+        if ($ok) {
+            $pulados++
+            $feito += $len
+        } else {
+            $src = Join-Path $SourceRoot $origemRel
+            try {
+                $pai = Split-Path -Parent $dst
+                if (-not (Test-Path -LiteralPath $pai)) { New-Item -ItemType Directory -Path $pai -Force | Out-Null }
+                $fsIn = [IO.File]::Open($src, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                try {
+                    $fsOut = [IO.File]::Open($dst, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                    try {
+                        $lido = 0L
+                        while (($n = $fsIn.Read($buf, 0, $buf.Length)) -gt 0) {
+                            $fsOut.Write($buf, 0, $n)
+                            $lido += $n
+                            if (($lido % 64MB) -lt $buf.Length) {
+                                Set-Content -LiteralPath $ProgPath -Value (("{0}|{1}|{0}|{1}" -f ($feito + $lido), $total)) -Encoding ASCII
+                            }
+                        }
+                    } finally { $fsOut.Dispose() }
+                } finally { $fsIn.Dispose() }
+                try { [IO.File]::SetLastWriteTimeUtc($dst, [IO.File]::GetLastWriteTimeUtc($src)) } catch { }
+                $copiados++
+                $feito += $len
+            } catch {
+                $erros.Add(("{0}: {1}" -f $r.Path, $_.Exception.Message))
+            }
+        }
+        Set-Content -LiteralPath $ProgPath -Value ("$feito|$total|$feito|$total") -Encoding ASCII
+        if ($erros.Count -ge 1000) { break }
+    }
+    Set-Content -LiteralPath $ProgPath -Value ("$feito|$total|$feito|$total") -Encoding ASCII
+
+    $res = [pscustomobject]@{
+        Destino = $raiz; Total = $rows.Count; Copiados = $copiados; Pulados = $pulados
+        Apagados = $apagados; Erros = $erros.Count; Itens = @($erros | Select-Object -First 100); Fim = (Get-Date).ToString('s')
+    }
+    try { $res | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $OutPath -Encoding UTF8 } catch { }
+
+    $linhas = New-Object System.Collections.Generic.List[string]
+    $linhas.Add(("Destino {0}: {1} copiados, {2} ja existentes, {3} apagados, {4} erro(s)" -f $raiz, $copiados, $pulados, $apagados, $erros.Count))
+    foreach ($e in $erros) { $linhas.Add("  ERRO $e") }
+    try { Set-Content -LiteralPath $LogPath -Value $linhas -Encoding UTF8 } catch { }
+    $res
+}
+
+$script:VerifBlock = {
+    param($ManifestPath, $Letra, $Tipo, $OutPath, $ProgPath)
+    $ErrorActionPreference = 'Continue'
+    $rows = @(Import-Csv -LiteralPath $ManifestPath)
+    $raiz = $Letra + ':\'
+    $falhas = New-Object System.Collections.Generic.List[object]
+    $totBytes = 0L
+    foreach ($r in $rows) { $totBytes += [int64]$r.Length }
+    $bytes = 0L
+    $i = 0
+    foreach ($r in $rows) {
+        $i++
+        $caminho = Join-Path -Path $raiz -ChildPath $r.Path
+        $motivo = $null
+        $len = [int64]$r.Length
+        if (-not (Test-Path -LiteralPath $caminho)) {
+            $motivo = 'faltando'
+        } else {
+            $fi = Get-Item -LiteralPath $caminho -Force -ErrorAction SilentlyContinue
+            if (-not $fi) { $motivo = 'inacessivel' }
+            elseif ($fi.Length -ne $len) { $motivo = ("tamanho {0} != {1}" -f $fi.Length, $len) }
+            elseif ($Tipo -eq 'Completa') {
+                $sha = [Security.Cryptography.SHA256]::Create()
+                $lido = 0L
+                try {
+                    $fs = [IO.File]::Open($caminho, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                    try {
+                        $buf = New-Object byte[] (1MB)
+                        $outBuf = New-Object byte[] (1MB)
+                        while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
+                            [void]$sha.TransformBlock($buf, 0, $n, $outBuf, 0)
+                            $lido += $n
+                            if (($lido % 64MB) -lt $buf.Length) {
+                                Set-Content -LiteralPath $ProgPath -Value ("{0}|{1}|{2}|{3}" -f ($i - 1), $rows.Count, ($bytes + $lido), $totBytes) -Encoding ASCII
+                            }
+                        }
+                        [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
+                        $hash = [BitConverter]::ToString($sha.Hash).Replace('-', '')
+                        if ($hash -ne [string]$r.Hash) { $motivo = 'conteudo (hash)' }
+                    } finally { $fs.Dispose() }
+                } catch { $motivo = 'erro ao ler: ' + $_.Exception.Message }
+                finally { $sha.Dispose() }
+            }
+        }
+        if ($motivo) { $falhas.Add([pscustomobject]@{ Path = $r.Path; Motivo = $motivo }) }
+        else { $bytes += $len }
+        Set-Content -LiteralPath $ProgPath -Value ("{0}|{1}|{2}|{3}" -f $i, $rows.Count, $bytes, $totBytes) -Encoding ASCII
+    }
+    Set-Content -LiteralPath $ProgPath -Value ("{0}|{1}|{2}|{3}" -f $rows.Count, $rows.Count, $totBytes, $totBytes) -Encoding ASCII
+    $res = [pscustomobject]@{
+        Letra = $Letra; Tipo = $Tipo; Total = $rows.Count; Falhas = $falhas.Count
+        Itens = @($falhas | Select-Object -First 200); Fim = (Get-Date).ToString('s')
+    }
+    try { $res | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $OutPath -Encoding UTF8 } catch { }
+    $res
+}
+
+# ----------------------------------------------------------------------------
+#  Painel de progresso
+# ----------------------------------------------------------------------------
+
+function New-EstadoItem([string]$Letra) {
+    return [pscustomobject]@{
+        Letra = $Letra; Fase = 'Na fila'; Job = $null; Log = $null; Out = $null; Prog = $null
+        Livre0 = 0L; Inicio = $null; Resultado = ''; Falhas = $null
+        Vel = 0.0; VelBytes = $null; VelTempo = $null
+    }
+}
+
+function Read-Progresso($s) {
+    if (-not $s.Prog) { return $null }
+    if (-not (Test-Path -LiteralPath $s.Prog)) { return $null }
+    $p = (Get-Content -LiteralPath $s.Prog -ErrorAction SilentlyContinue) -split '\|'
+    if ($p.Count -lt 4) { return $null }
+    return [pscustomobject]@{
+        Feito = [int64]$p[0]; Total = [int64]$p[1]; Bytes = [int64]$p[2]; TotalBytes = [int64]$p[3]
+    }
+}
+
+function Show-Painel($estado, [string]$titulo) {
+    $linhas = @()
+    $somaPct = 0
+    foreach ($s in ($estado | Sort-Object Letra)) {
+        $pct = 0
+        $vel = 0.0
+        $falta = '--'
+        if ($s.Fase -in @('Copiando', 'Verificando')) {
+            $pr = Read-Progresso $s
+            if ($pr -and $pr.Total -gt 0) {
+                $pct = [math]::Round(($pr.Feito / $pr.Total) * 100, 0)
+                $agora = Get-Date
+                if ($null -ne $s.VelBytes) {
+                    $dt = ($agora - $s.VelTempo).TotalSeconds
+                    if ($dt -ge 3) {
+                        $vel = (($pr.Bytes - $s.VelBytes) / 1MB) / $dt
+                        if ($vel -lt 0) { $vel = 0 }
+                        $s.VelBytes = $pr.Bytes
+                        $s.VelTempo = $agora
+                        $s.Vel = $vel
+                    } else { $vel = $s.Vel }
+                } else {
+                    $s.VelBytes = $pr.Bytes
+                    $s.VelTempo = $agora
+                }
+                if ($vel -gt 0.1 -and $pr.TotalBytes -gt $pr.Bytes) { $falta = Format-Tempo ((($pr.TotalBytes - $pr.Bytes) / 1MB) / $vel) }
+            }
+            if ($pct -lt 0) { $pct = 0 }
+        } elseif ($s.Fase -eq 'OK' -or $s.Fase -eq 'FALHOU') { $pct = 100 }
+        $somaPct += $pct
+
+        $t = if ($s.Inicio) { (Get-Date) - $s.Inicio } else { [timespan]::Zero }
+        $linhas += [pscustomobject]@{
+            Pendrive = "$($s.Letra):"
+            Fase     = $s.Fase
+            '%'      = $pct
+            'MB/s'   = [math]::Round($vel, 1)
+            Tempo    = ('{0:hh\:mm\:ss}' -f $t)
+            Falta    = $falta
+            Obs      = $s.Resultado
+        }
+    }
+
+    $pctGeral = if ($estado.Count -gt 0) { [int][math]::Round($somaPct / $estado.Count) } else { 0 }
+    $tituloJanela = ("[{0}%] {1}" -f $pctGeral, $titulo)
+    try { Clear-Host } catch { }
+    try { $host.UI.RawUI.WindowTitle = $tituloJanela } catch { }
+    Write-Host ''
+    Write-Host ("  " + $titulo) -ForegroundColor Cyan
+    Write-Host ("  Progresso geral: {0}%   Mestre: {1}   Jogos: {2}   Destino: {3}   Verificacao: {4}" -f $pctGeral, $Master, (Format-GB $script:TamanhoAtivo), $script:PastaDestino, $Verificar) -ForegroundColor DarkGray
+    Write-Host ''
+    Write-Host (($linhas | Format-Table -AutoSize | Out-String).TrimEnd())
+    Write-Host '  OK = pode retirar com seguranca (opcao de ejetar ao final)' -ForegroundColor DarkGray
+}
+
+# ----------------------------------------------------------------------------
+#  Controle de copia / verificacao por pendrive
+# ----------------------------------------------------------------------------
+
+function Start-Copia($s) {
+    $s.Log = Join-Path $script:LogDir ("gravar_{0}_{1:yyyyMMdd_HHmmss}.log" -f $s.Letra, (Get-Date))
+    $s.Out = Join-Path $script:LogDir ("copiar_{0}.json" -f $s.Letra)
+    $s.Prog = Join-Path $script:LogDir ("copiar_{0}.progress" -f $s.Letra)
+    Remove-Item -LiteralPath $s.Out, $s.Prog -Force -ErrorAction SilentlyContinue
+    $s.Livre0 = (Get-Volume -DriveLetter $s.Letra).SizeRemaining
+    $s.Inicio = Get-Date
+    $s.Fase = 'Copiando'
+    if ($Simular) {
+        Write-Item ("[simulado] copiar {0} -> {1}" -f $Master, (Get-PastaDestinoPendrive $s.Letra)) 'Yellow'
+        $s.Fase = 'OK'
+        $s.Resultado = 'simulado'
+        return
+    }
+    try {
+        $s.Job = Start-Job -ScriptBlock $script:CopyEngine -ArgumentList $script:ManifestAtivo, $Master, ($s.Letra + ':\'), $s.Prog, $s.Log, $s.Out, $true, $script:PastaDestino, $script:LimiteFAT32
+    } catch {
+        $s.Fase = 'FALHOU'
+        $s.Resultado = $_.Exception.Message
+    }
+}
+
+function Complete-Copia($s) {
+    $job = $s.Job
+    $r = $null
+    if ($job.State -eq 'Completed') {
+        $r = @(Receive-Job -Job $job -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['Erros'] }) | Select-Object -Last 1
+        if (-not $r -and (Test-Path -LiteralPath $s.Out)) { $r = [IO.File]::ReadAllText($s.Out) | ConvertFrom-Json }
+    }
+    if ($r) {
+        $s.Falhas = [int]$r.Erros
+        if ($s.Falhas -eq 0) {
+            $s.Resultado = ("{0} copiados" -f $r.Copiados)
+            if ($Verificar -eq 'Nenhuma') { $s.Fase = 'OK' } else { Start-Verificacao $s }
+        } else {
+            $s.Fase = 'FALHOU'
+            $s.Resultado = ("{0} erro(s) ao copiar" -f $r.Erros)
+        }
+    } else {
+        $s.Fase = 'FALHOU'
+        $s.Resultado = 'falha na copia'
+        if ($job.ChildJobs.Count -gt 0 -and $job.ChildJobs[0].Error.Count -gt 0) {
+            $s.Resultado = 'falha na copia: ' + $job.ChildJobs[0].Error[0].ToString()
+        }
+    }
+    Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+}
+
+function Start-Verificacao($s) {
+    $s.Out = Join-Path $script:LogDir ("verificar_{0}.json" -f $s.Letra)
+    $s.Prog = Join-Path $script:LogDir ("verificar_{0}.progress" -f $s.Letra)
+    Remove-Item -LiteralPath $s.Out, $s.Prog -Force -ErrorAction SilentlyContinue
+    $s.Fase = 'Verificando'
+    $s.VelBytes = $null
+    $s.VelTempo = $null
+    $s.Vel = 0.0
+    if (-not $s.Inicio) { $s.Inicio = Get-Date }
+    $s.Job = Start-Job -ScriptBlock $script:VerifBlock -ArgumentList $script:ManifestAtivo, $s.Letra, $Verificar, $s.Out, $s.Prog
+}
+
+function Complete-Verificacao($s) {
+    $job = $s.Job
+    $r = $null
+    if ($job.State -eq 'Completed') {
+        $r = @(Receive-Job -Job $job -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['Falhas'] }) | Select-Object -Last 1
+        if (-not $r -and (Test-Path -LiteralPath $s.Out)) { $r = [IO.File]::ReadAllText($s.Out) | ConvertFrom-Json }
+    }
+    if ($r) {
+        $s.Falhas = [int]$r.Falhas
+        if ($s.Falhas -eq 0) {
+            $s.Fase = 'OK'
+            $s.Resultado = 'verificado'
+        } else {
+            $s.Fase = 'FALHOU'
+            $s.Resultado = ("{0} arquivo(s) com problema" -f $r.Falhas)
+        }
+    } else {
+        $s.Fase = 'FALHOU'
+        $s.Resultado = 'falha na verificacao'
+    }
+    Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+}
+
+# ----------------------------------------------------------------------------
+#  FASE 1 - Preparar mestre
+# ----------------------------------------------------------------------------
+
+function Detectar-OrigemCheia {
+    $vols = @(Get-TodasVolumes | Where-Object { $_.Tipo -eq 'Removable' })
+    if ($vols.Count -eq 0) { return $null }
+    $melhor = $null
+    $maisUsado = -1
+    foreach ($v in $vols) {
+        $usado = [int64]$v.Bytes - [int64]$v.Livre
+        if ($usado -gt $maisUsado -and $usado -gt 1GB) {
+            $maisUsado = $usado
+            $melhor = $v
+        }
+    }
+    return $melhor
+}
+
+function Get-ArquivosMestre([string]$Raiz) {
+    return @(Get-ChildItem -LiteralPath $Raiz -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -notin @('desktop.ini', 'thumbs.db') -and
+        ($_.FullName.Substring($Raiz.Length).TrimStart('\').Split('\')[0] -notin @('System Volume Information', '$RECYCLE.BIN'))
+    })
+}
+
+function Invoke-Preparar {
+    Write-Secao 'PREPARAR PASTA DE JOGOS (mestre)'
+
+    Write-Host ''
+    Write-Host '  Como voce quer obter a pasta de jogos?' -ForegroundColor Cyan
+    Write-Host '   1 - Copiar de um pendrive/HD de origem para o SSD (mestre)'
+    Write-Host '   2 - Usar uma pasta que ja existe no computador (sem copiar)'
+    $opPrep = (Read-Host '   Opcao [1]').Trim()
+    if (-not $opPrep) { $opPrep = '1' }
+
+    $importarExistente = $false
+    if ($opPrep -eq '2') {
+        Write-Host ''
+        $caminhoExistente = Read-Host '   Caminho da pasta com os jogos (ex: D:\JogosPS2)'
+        if (-not $caminhoExistente) { throw 'Caminho nao informado.' }
+        $caminhoExistente = $caminhoExistente.Trim().Trim('"')
+        if (-not (Test-Path -LiteralPath $caminhoExistente)) { throw "Pasta nao encontrada: $caminhoExistente" }
+        $dst = (Resolve-Path -LiteralPath $caminhoExistente).Path.TrimEnd('\')
+        if (-not (Test-Path -LiteralPath $dst -PathType Container)) { throw "Nao e uma pasta: $dst" }
+        $script:Master = $dst
+        $script:Cfg['Master'] = $dst
+        Save-Config $script:Cfg
+        Write-Host ''
+        Write-Host ("  Usando como mestre: {0}" -f $dst) -ForegroundColor Green
+        $importarExistente = $true
+    } else {
+        if (-not $Origem) {
+            $origemAuto = Detectar-OrigemCheia
+            if ($origemAuto) {
+                Write-Host ''
+                Write-Host ("  Pendrive detectado automaticamente como origem: {0}:  ({1:N1} GB usados)" -f $origemAuto.Letra, (($origemAuto.Bytes - $origemAuto.Livre) / 1GB)) -ForegroundColor Green
+                Write-Host '  Pressione Enter para confirmar ou digite outra letra para mudar:' -NoNewline
+                $respOrigem = (Read-Host).Trim()
+                if (-not $respOrigem) { $src = ($origemAuto.Letra + ':\') }
+                else { $src = Select-Origem $respOrigem }
+            } else {
+                Write-Host ''
+                Write-Item 'Nenhum pendrive com dados detectado automaticamente.' 'Yellow'
+                $src = Select-Origem $Origem
+            }
+        } else {
+            $src = Select-Origem $Origem
+        }
+        $srcRaiz = $src.TrimEnd('\')
+        $dst = $Master
+        if ($srcRaiz -eq $dst) { throw 'Origem e destino sao a mesma pasta.' }
+        if ($dst.StartsWith($srcRaiz + '\')) { throw 'A pasta mestre nao pode ficar dentro da origem.' }
+        if (-not (Test-Path -LiteralPath $dst)) {
+            New-Item -ItemType Directory -Path $dst -Force | Out-Null
+            Write-Host ("  Pasta mestre criada automaticamente: {0}" -f $dst) -ForegroundColor Green
+        }
+        $dst = (Resolve-Path -LiteralPath $dst).Path.TrimEnd('\')
+    }
+
+    if ($importarExistente) {
+        $arquivos = @(Get-ArquivosMestre $dst)
+        if ($arquivos.Count -eq 0) { throw "Nenhum arquivo encontrado em $dst" }
+        $total = 0L
+        foreach ($f in $arquivos) { $total += $f.Length }
+        Write-Host ("  {0} arquivo(s), {1}" -f $arquivos.Count, (Format-GB $total)) -ForegroundColor Gray
+    } else {
+        $arquivos = @(Get-ArquivosMestre $src)
+        if ($arquivos.Count -eq 0) { throw "Nenhum arquivo encontrado em $src" }
+        $lista = New-Object System.Collections.Generic.List[object]
+        $total = 0L
+        foreach ($f in $arquivos) {
+            $rel = $f.FullName.Substring($src.Length).TrimStart('\')
+            $lista.Add([pscustomobject]@{ Path = $rel; Length = $f.Length })
+            $total += $f.Length
+        }
+        $lista | Export-Csv -LiteralPath $script:ListaOrigem -NoTypeInformation -Encoding UTF8
+        Write-Host ("  Origem : {0}  ({1} arquivos, {2})" -f $srcRaiz, $lista.Count, (Format-GB $total))
+
+        if ($dst -match '^[A-Za-z]:') {
+            $letraDst = $dst.Substring(0, 1)
+            $volDst = Get-Volume -DriveLetter $letraDst -ErrorAction SilentlyContinue
+            if (-not $volDst) { throw "Unidade $letraDst`: do mestre nao encontrada." }
+            if ($volDst.SizeRemaining -lt ($total * 1.02)) {
+                throw ("Espaco insuficiente em {0}: (livre {1}, precisa {2})." -f $dst, (Format-GB $volDst.SizeRemaining), (Format-GB $total))
+            }
+            Write-Host ("  Mestre : {0}  (livre {1})" -f $dst, (Format-GB $volDst.SizeRemaining))
+        }
+        if ($Master -ne [string]$script:Cfg['Master']) {
+            $script:Cfg['Master'] = $Master
+            Save-Config $script:Cfg
+        }
+
+        if ($Simular) {
+            Write-Item ("[simulado] copiar {0} -> {1} ({2} arquivos, {3})" -f $srcRaiz, $dst, $lista.Count, (Format-GB $total)) 'Yellow'
+            return
+        }
+
+        Write-Host ''
+        Write-Host '  Como copiar para o mestre?' -ForegroundColor Cyan
+        Write-Host '   1 - Adicionar (mantem os jogos que ja estao no mestre) [padrao]'
+        Write-Host '   2 - Espelhar (mestre fica igual a origem; apaga o que nao esta na origem)'
+        $opModo = (Read-Host '   Opcao [1]').Trim()
+        $espelhar = ($opModo -eq '2')
+
+        $prog = Join-Path $script:LogDir 'preparar.progress'
+        $log = Join-Path $script:LogDir ("preparar_{0:yyyyMMdd_HHmmss}.log" -f (Get-Date))
+        $out = Join-Path $script:LogDir 'preparar.json'
+        Remove-Item -LiteralPath $prog, $out -Force -ErrorAction SilentlyContinue
+
+        $job = Start-Job -ScriptBlock $script:CopyEngine -ArgumentList $script:ListaOrigem, $src, $dst, $prog, $log, $out, $espelhar, '', 0
+        $baseBytes = $null
+        $baseTempo = Get-Date
+        while ($job.State -in @('NotStarted', 'Running')) {
+            $p = $null
+            if (Test-Path -LiteralPath $prog) {
+                $campos = (Get-Content -LiteralPath $prog -ErrorAction SilentlyContinue) -split '\|'
+                if ($campos.Count -ge 4) { $p = [pscustomobject]@{ Bytes = [int64]$campos[2]; Total = [int64]$campos[3] } }
+            }
+            if ($p -and $p.Total -gt 0) {
+                $agora = Get-Date
+                if ($null -eq $baseBytes) { $baseBytes = $p.Bytes; $baseTempo = $agora }
+                $dt = ($agora - $baseTempo).TotalSeconds
+                $vel = 0.0
+                if ($dt -ge 3) { $vel = (($p.Bytes - $baseBytes) / 1MB) / $dt }
+                $pct = [math]::Round(($p.Bytes / $p.Total) * 100, 0)
+                $falta = if ($vel -gt 0.1) { Format-Tempo ((($p.Total - $p.Bytes) / 1MB) / $vel) } else { '--' }
+                Write-Host ("`r  copiando {0,3}%  {1} / {2}  {3,5:N1} MB/s  faltam {4}   " -f $pct, (Format-GB $p.Bytes), (Format-GB $p.Total), $vel, $falta) -NoNewline
+                try { $host.UI.RawUI.WindowTitle = "[${pct}%] Preparando mestre PS2" } catch { }
+            }
+            Start-Sleep -Milliseconds 1500
+        }
+        $job | Wait-Job | Out-Null
+        $r = @(Receive-Job -Job $job -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['Erros'] }) | Select-Object -Last 1
+        Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+        Write-Host ''
+
+        if (-not $r) { throw "Falha ao copiar para o mestre. Veja $log" }
+        Write-Host ("  Copiados: {0}   Ja existentes: {1}   Removidos: {2}   Erros: {3}" -f $r.Copiados, $r.Pulados, $r.Apagados, $r.Erros)
+        if ([int]$r.Erros -gt 0) {
+            foreach ($e in @($r.Itens | Select-Object -First 10)) { Write-Item ("ERRO " + $e) 'Red' }
+            throw "A copia do mestre teve $($r.Erros) erro(s). Veja $log e rode de novo (o que ja foi copiado e aproveitado)."
+        }
+    }
+
+    Write-Host '  Gerando manifesto SHA256...'
+    try { $host.UI.RawUI.WindowTitle = 'Preparando mestre PS2 - gerando manifesto...' } catch { }
+    $n = New-Manifesto -Raiz $dst
+    $tamFinal = Get-TamanhoMestre
+    Write-Host ("  OK: mestre pronto. {0} arquivo(s), {1}. Manifesto: {2}" -f $n, (Format-GB $tamFinal), $script:Manifest) -ForegroundColor Green
+
+    $rows = @(Import-Csv -LiteralPath $script:Manifest)
+    $grandes = @($rows | Where-Object { [int64]$_.Length -gt $script:LimiteFAT32 })
+    if ($grandes.Count -gt 0) {
+        Write-Host ''
+        Write-Item ("ATENCAO: {0} arquivo(s) tem mais de 4 GB e NAO podem ser gravados em FAT32:" -f $grandes.Count) 'Yellow'
+        foreach ($g in ($grandes | Select-Object -First 10)) {
+            Write-Item ("  {0}  ({1})" -f $g.Path, (Format-GB ([int64]$g.Length))) 'DarkYellow'
+        }
+        Write-Item 'Converta esses jogos para USBExtreme (OPLUtil/USBUtil) ou use exFAT (OPL 1.2+).' 'Yellow'
+        Write-Item 'Eles ficam no mestre, mas serao ignorados na gravacao em FAT32.' 'DarkGray'
+    }
+    try { $host.UI.RawUI.WindowTitle = 'Mestre PS2 pronto' } catch { }
+    Invoke-BeepFim $true
+}
+
+# ----------------------------------------------------------------------------
+#  FASE 2 - Gravar pendrives
+# ----------------------------------------------------------------------------
+
+function Invoke-Gravar {
+    Write-Secao 'GRAVAR JOGOS PS2 NOS PENDRIVES'
+
+    if (-not (Test-Path -LiteralPath $Master)) {
+        Write-Item ("Mestre nao encontrado em {0}." -f $Master) 'Yellow'
+        if (-not $Forcar -and (Read-Host '  Preparar o mestre agora? (S/N)') -match '^[SsYy]') {
+            Invoke-Preparar
+        } else { throw 'Mestre nao existe. Use a opcao 1 (Preparar) primeiro.' }
+    }
+    if (-not (Test-Path -LiteralPath $script:Manifest)) {
+        Write-Item 'Manifesto nao encontrado. Vou recriar a partir do mestre (pode demorar).' 'Yellow'
+        [void](New-Manifesto -Raiz $Master)
+    }
+
+    Test-MestreConsistente
+    $mapa = Get-MapaDestino
+    $itens = @($mapa.Itens)
+    $grandes = @($mapa.Grandes)
+    $ignorados = @($mapa.Ignorados)
+
+    if ($itens.Count -eq 0) { throw 'Nenhum jogo cabe em FAT32 (todos passam de 4 GB ou sao arquivos USBExtreme).' }
+    $qtd = $itens.Count
+    $tamTotal = Get-TamanhoItens $itens
+
+    Write-Item ("Mestre : {0}" -f $Master)
+    Write-Item ("Jogos  : {0} arquivo(s)  {1}  ->  pasta '{2}' do pendrive" -f $qtd, (Format-GB $tamTotal), $script:PastaDestino)
+
+    if ($grandes.Count -gt 0) {
+        Write-Host ''
+        Write-Item ("ATENCAO: {0} arquivo(s) com mais de 4 GB ficaram de fora (FAT32 nao aceita):" -f $grandes.Count) 'Yellow'
+        foreach ($g in ($grandes | Select-Object -First 15)) {
+            Write-Item ("  {0}  ({1})" -f $g.Path, (Format-GB ([int64]$g.Length))) 'DarkYellow'
+        }
+        if ($grandes.Count -gt 15) { Write-Item ("  ... e mais {0}" -f ($grandes.Count - 15)) 'DarkYellow' }
+        Write-Item 'Converta esses jogos para USBExtreme (OPLUtil/USBUtil) ou use exFAT (OPL 1.2+).' 'Yellow'
+        if (-not $Forcar -and -not $Simular) {
+            $resp = Read-Host '  Continuar gravando somente os jogos que cabem no FAT32? (S/N)'
+            if ($resp -notmatch '^[SsYy]') { throw 'Cancelado. Nada foi gravado.' }
+        }
+    }
+
+    if ($ignorados.Count -gt 0) {
+        Write-Host ''
+        Write-Item ("AVISO: {0} arquivo(s) USBExtreme (ul.*) foram ignorados." -f $ignorados.Count) 'Yellow'
+        Write-Item 'Eles devem ficar na RAIZ do pendrive. Copie manualmente se for usar USBExtreme.' 'DarkGray'
+    }
+
+    $manifestoGravacao = Join-Path $script:LogDir 'manifest_destino.csv'
+    Save-ManifestoAtivo $itens $manifestoGravacao
+
+    $origemLetra = ''
+    if ($Origem) { $origemLetra = $Origem.Trim().TrimEnd(':','\').ToUpper() }
+    if ($Drives.Count -gt 0) { $letras = Normalizar-Letras $Drives } else { $letras = Select-Destinos $origemLetra }
+
+    Write-Host ''
+    $plano = @()
+    $errosPlano = @()
+    foreach ($l in $letras) {
+        Write-Host ("  conferindo {0}: ..." -f $l) -NoNewline
+        try {
+            $info = Assert-DestinoSeguro $l
+            Assert-FAT32 $info
+            $falt = Get-Faltante $l
+            $plano += [pscustomobject]@{
+                Info      = $info
+                Faltando  = $falt.Faltando
+                FaltBytes = $falt.Bytes
+                UsadoDVD  = (Get-TamanhoPasta $l)
+            }
+        } catch {
+            $errosPlano += ("{0}: {1}" -f $l, $_.Exception.Message)
+        }
+        Write-Host ("`r" + (' ' * 80) + "`r") -NoNewline
+    }
+    Write-Host ''
+    if ($errosPlano.Count -gt 0) {
+        foreach ($e in $errosPlano) { Write-Item $e 'Red' }
+        throw 'Corrija os pendrives acima e tente de novo. Nada foi gravado.'
+    }
+
+    $problemas = @()
+    foreach ($p in $plano) {
+        $precisa = $p.FaltBytes + 64MB
+        if ($p.Info.Livre -lt $precisa) {
+            $problemas += ("{0}: livre {1}, precisa {2}" -f $p.Info.Letra, (Format-GB $p.Info.Livre), (Format-GB $precisa))
+        }
+    }
+
+    Write-Host ('  {0,-7} {1,10} {2,10} {3,18} {4,16}  {5}' -f 'Pendrive','Capacidade','Livre','Ja tem','Falta','Acao')
+    foreach ($p in $plano) {
+        $tem = $qtd - $p.Faltando
+        $acao = if ($p.Faltando -eq 0) { 'completo' } elseif ($tem -gt 0) { 'completar' } else { 'gravar' }
+        $cor = if ($p.Faltando -eq 0) { 'Green' } else { 'Gray' }
+        Write-Host ('  {0,-7} {1,10} {2,10} {3,18} {4,16}  {5}' -f ($p.Info.Letra + ':'), (Format-GB $p.Info.Capacidade), (Format-GB $p.Info.Livre), ("{0} jogo(s) ({1})" -f $tem, (Format-GB ($tamTotal - $p.FaltBytes))), ("{0} jogo(s) ({1})" -f $p.Faltando, (Format-GB $p.FaltBytes)), $acao) -ForegroundColor $cor
+    }
+    Write-Host ''
+
+    if (-not $Forcar -and -not $Simular) {
+        Write-Host '  Verificacao apos a gravacao?' -ForegroundColor Cyan
+        Write-Host '   1 - Completa (recomendada: confere SHA256 de cada arquivo, mais lenta)'
+        Write-Host '   2 - Rapida (confere apenas o tamanho)'
+        Write-Host '   3 - Nenhuma (mais rapida, menos segura)'
+        $opVer = (Read-Host ("   Opcao [atual: {0}]" -f $Verificar)).Trim()
+        if ($opVer -eq '1') { $Verificar = 'Completa' }
+        elseif ($opVer -eq '2') { $Verificar = 'Rapida' }
+        elseif ($opVer -eq '3') { $Verificar = 'Nenhuma' }
+        elseif (-not $opVer) { }
+        else { Write-Item 'Opcao invalida, mantendo a configuracao atual.' 'Yellow' }
+    }
+
+    if ($problemas.Count -gt 0) {
+        foreach ($x in $problemas) { Write-Item ("SEM ESPACO - " + $x) 'Red' }
+        throw 'Um ou mais pendrives nao tem espaco suficiente. Nada foi gravado.'
+    }
+
+    $comConteudo = @($plano | Where-Object { $_.UsadoDVD -gt 0 })
+    if ($comConteudo.Count -gt 0 -and -not $Forcar -and -not $Simular) {
+        Write-Item ("A pasta {0} ja tem arquivos em {1} pendrive(s). O que nao estiver no mestre sera APAGADO dessa pasta." -f $script:PastaDestino, $comConteudo.Count) 'Yellow'
+        Write-Item 'As outras pastas do pendrive (OPL, ART, VMC, etc.) NAO serao alteradas.' 'DarkGray'
+        if ((Read-Host '  Continuar? (S/N)') -notmatch '^[SsYy]') { throw 'Cancelado.' }
+    }
+
+    $estado = @()
+    foreach ($p in $plano) { $estado += New-EstadoItem $p.Info.Letra }
+    $fila = New-Object System.Collections.Queue
+    foreach ($p in $plano) { $fila.Enqueue($p.Info.Letra) }
+    $ultimo = [datetime]::MinValue
+
+    while ($fila.Count -gt 0 -or @($estado | Where-Object { $_.Fase -in @('Copiando', 'Verificando') }).Count -gt 0) {
+        while ($fila.Count -gt 0 -and @($estado | Where-Object { $_.Fase -in @('Copiando', 'Verificando') }).Count -lt $Paralelo) {
+            $l = [string]$fila.Dequeue()
+            Start-Copia ($estado | Where-Object Letra -eq $l)
+        }
+        foreach ($s in $estado) {
+            if ($s.Fase -in @('Copiando', 'Verificando')) {
+                $v = Get-Volume -DriveLetter $s.Letra -ErrorAction SilentlyContinue
+                if (-not $v) {
+                    $s.Fase = 'FALHOU'
+                    $s.Resultado = 'pendrive desconectado'
+                    if ($s.Job) { Remove-Job -Job $s.Job -Force -ErrorAction SilentlyContinue }
+                }
+            }
+        }
+        foreach ($s in $estado) {
+            if ($s.Fase -eq 'Copiando' -and $s.Job -and $s.Job.State -in @('Completed', 'Failed', 'Stopped')) { Complete-Copia $s }
+            elseif ($s.Fase -eq 'Verificando' -and $s.Job -and $s.Job.State -in @('Completed', 'Failed', 'Stopped')) { Complete-Verificacao $s }
+        }
+        if (((Get-Date) - $ultimo).TotalSeconds -ge 5) {
+            $copiando = @($estado | Where-Object Fase -eq 'Copiando').Count
+            $verificando = @($estado | Where-Object Fase -eq 'Verificando').Count
+            Show-Painel $estado ("GRAVANDO PS2 - {0} copiando, {1} verificando" -f $copiando, $verificando)
+            $ultimo = Get-Date
+        }
+        Start-Sleep -Milliseconds 800
+    }
+    Show-Painel $estado 'GRAVACAO PS2 CONCLUIDA'
+
+    $ruins = @($estado | Where-Object { $_.Fase -ne 'OK' })
+    $ok = @($estado | Where-Object { $_.Fase -eq 'OK' })
+    if ($ruins.Count -gt 0) {
+        $script:Falhas = $ruins.Count
+        Write-Host ''
+        Write-Item ("ATENCAO: {0} pendrive(s) com problema." -f $ruins.Count) 'Red'
+        foreach ($r in $ruins) { Write-Item ("{0}: {1}" -f $r.Letra, $r.Resultado) 'Red' }
+    } else {
+        Write-Host ''
+        if ($Simular) {
+            Write-Item ("Simulacao concluida. Pendrives: {0} OK (nao gravou nada)." -f ((@($ok | ForEach-Object { $_.Letra + ':' }) -join ', '))) 'Green'
+        } else {
+            Write-Item ("Todos os pendrives foram gravados com a pasta {0} e verificados." -f $script:PastaDestino) 'Green'
+        }
+    }
+
+    $rel = Join-Path $script:LogDir ("relatorio_{0:yyyyMMdd_HHmmss}.txt" -f (Get-Date))
+    $linhasRel = @(
+        "Relatorio de gravacao PS2 - " + (Get-Date).ToString('s'),
+        "Mestre: $Master",
+        "Pasta destino: $script:PastaDestino",
+        "Jogos: $qtd  Tamanho: $(Format-GB $tamTotal)",
+        "Ignorados >4GB: $($grandes.Count)   USBExtreme: $($ignorados.Count)",
+        ''
+    )
+    foreach ($s in ($estado | Sort-Object Letra)) { $linhasRel += ("{0}: {1} - {2}" -f $s.Letra, $s.Fase, $s.Resultado) }
+    Set-Content -LiteralPath $rel -Value $linhasRel -Encoding UTF8
+    Write-Item ("Relatorio: " + $rel) 'DarkGray'
+
+    try { $host.UI.RawUI.WindowTitle = "Concluido - $($ok.Count) OK, $($ruins.Count) falha(s)" } catch { }
+    Invoke-BeepFim ($ruins.Count -eq 0)
+
+    if ($ok.Count -gt 0 -and -not $Simular) {
+        $resp = Read-Host ("  Ejetar com seguranca os pendrives OK ({0})? (S/N)" -f (($ok | ForEach-Object { $_.Letra + ':' }) -join ', '))
+        if ($resp -match '^[SsYy]') { Invoke-Ejetar @($ok | ForEach-Object { $_.Letra }) }
+    }
+}
+
+# ----------------------------------------------------------------------------
+#  FASE 3 - Verificar pendrives
+# ----------------------------------------------------------------------------
+
+function Invoke-Verificar {
+    Write-Secao 'VERIFICAR PENDRIVES - JOGOS PS2'
+
+    if (-not (Test-Path -LiteralPath $script:Manifest)) { throw 'Manifesto nao encontrado. Rode Preparar primeiro.' }
+
+    $mapa = Get-MapaDestino
+    $itens = @($mapa.Itens)
+    if ($itens.Count -eq 0) { throw 'Nenhum jogo para verificar.' }
+    if (@($mapa.Grandes).Count -gt 0) {
+        Write-Item ("AVISO: {0} arquivo(s) >4GB serao ignorados (nao cabem em FAT32)." -f @($mapa.Grandes).Count) 'Yellow'
+    }
+    if (@($mapa.Ignorados).Count -gt 0) {
+        Write-Item ("AVISO: {0} arquivo(s) USBExtreme (ul.*) serao ignorados." -f @($mapa.Ignorados).Count) 'Yellow'
+    }
+
+    $manifesto = Join-Path $script:LogDir 'manifest_destino.csv'
+    Save-ManifestoAtivo $itens $manifesto
+
+    if ($Drives.Count -gt 0) { $letras = Normalizar-Letras $Drives } else { $letras = Select-Destinos '' }
+
+    $estado = @()
+    foreach ($l in $letras) {
+        $info = Assert-DestinoSeguro $l
+        Assert-FAT32 $info
+        $estado += New-EstadoItem $l
+    }
+
+    $fila = New-Object System.Collections.Queue
+    foreach ($l in $letras) { $fila.Enqueue($l) }
+    $ultimo = [datetime]::MinValue
+
+    while ($fila.Count -gt 0 -or @($estado | Where-Object Fase -eq 'Verificando').Count -gt 0) {
+        while ($fila.Count -gt 0 -and @($estado | Where-Object Fase -eq 'Verificando').Count -lt $Paralelo) {
+            $l = [string]$fila.Dequeue()
+            Start-Verificacao ($estado | Where-Object Letra -eq $l)
+        }
+        foreach ($s in $estado) {
+            if ($s.Fase -eq 'Verificando') {
+                $v = Get-Volume -DriveLetter $s.Letra -ErrorAction SilentlyContinue
+                if (-not $v) {
+                    $s.Fase = 'FALHOU'
+                    $s.Resultado = 'pendrive desconectado'
+                    if ($s.Job) { Remove-Job -Job $s.Job -Force -ErrorAction SilentlyContinue }
+                }
+            }
+        }
+        foreach ($s in $estado) {
+            if ($s.Fase -eq 'Verificando' -and $s.Job -and $s.Job.State -in @('Completed', 'Failed', 'Stopped')) { Complete-Verificacao $s }
+        }
+        if (((Get-Date) - $ultimo).TotalSeconds -ge 5) {
+            Show-Painel $estado ("VERIFICANDO PS2 - {0} em andamento" -f @($estado | Where-Object Fase -eq 'Verificando').Count)
+            $ultimo = Get-Date
+        }
+        Start-Sleep -Milliseconds 800
+    }
+    Show-Painel $estado 'VERIFICACAO PS2 CONCLUIDA'
+
+    $ruins = @($estado | Where-Object { $_.Fase -ne 'OK' })
+    if ($ruins.Count -gt 0) {
+        $script:Falhas = $ruins.Count
+        Write-Host ''
+        foreach ($r in $ruins) {
+            Write-Item ("{0}: {1}" -f $r.Letra, $r.Resultado) 'Red'
+            $json = Join-Path $script:LogDir ("verificar_{0}.json" -f $r.Letra)
+            if (Test-Path -LiteralPath $json) {
+                $d = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
+                foreach ($it in @($d.Itens | Select-Object -First 5)) { Write-Item ("   " + $it.Path + " -> " + $it.Motivo) 'DarkRed' }
+            }
+        }
+    } else {
+        Write-Host ''
+        Write-Item 'Todos os pendrives conferem com o mestre.' 'Green'
+    }
+    try { $host.UI.RawUI.WindowTitle = "Verificacao PS2 concluida - $(@($estado | Where-Object Fase -eq 'OK').Count) OK, $($ruins.Count) falha(s)" } catch { }
+    Invoke-BeepFim ($ruins.Count -eq 0)
+}
+
+# ----------------------------------------------------------------------------
+#  Testar pendrive
+# ----------------------------------------------------------------------------
+
+function Invoke-Testar {
+    param([switch]$Completo)
+
+    Write-Secao 'TESTAR PENDRIVE - velocidade e integridade'
+    if ($Drives.Count -gt 0) { $letras = Normalizar-Letras $Drives } else { $letras = Select-Destinos '' }
+
+    $bloco = 4MB
+    $capacidade = ($Completo -or $TesteCapacidade)
+    $mb = if ($TesteMB -gt 0) { $TesteMB } else { 256 }
+    $sha = [Security.Cryptography.SHA256]::Create()
+
+    foreach ($l in $letras) {
+        $info = Assert-DestinoSeguro $l
+        $raiz = $l + ':\'
+        Write-Host ''
+        Write-Host ("  === {0}: === {1} | {2} | {3}" -f $l, $info.Disco.FriendlyName, $info.Volume.FileSystem, (Format-GB $info.Capacidade)) -ForegroundColor Cyan
+        $tipoPart = if ($info.OffsetMB -eq 0) { 'superfloppy (alguns aparelhos antigos nao gostam)' } else { 'MBR normal' }
+        Write-Host ("  Particao: offset {0} MB - {1}" -f $info.OffsetMB, $tipoPart) -ForegroundColor DarkGray
+
+        $buf = New-Object byte[] $bloco
+        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+        $rng.GetBytes($buf)
+        $rng.Dispose()
+        $hashBuf = $sha.ComputeHash($buf)
+
+        $arquivo = Join-Path $raiz ("_teste_kit_{0}.bin" -f (Get-Random))
+        $chunks = if ($capacidade) { [int][math]::Floor(($info.Livre - 64MB) / $bloco) } else { [int][math]::Floor(($mb * 1MB) / $bloco) }
+        if ($chunks -lt 1) { Write-Item 'Espaco livre insuficiente para testar.' 'Red'; continue }
+        Write-Host ("  Testando {0}..." -f (Format-GB ($chunks * $bloco)))
+
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $gravados = 0
+        $erroGravacao = ''
+        try {
+            $fs = [IO.File]::Open($arquivo, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try {
+                for ($i = 0; $i -lt $chunks; $i++) {
+                    $fs.Write($buf, 0, $buf.Length)
+                    $gravados++
+                    if ($capacidade -and ($i % 64 -eq 0)) {
+                        Write-Host ("`r  gravando {0} de {1}   " -f (Format-GB ($gravados * $bloco)), (Format-GB ($chunks * $bloco))) -NoNewline
+                    }
+                }
+                $fs.Flush($true)
+            } finally { $fs.Dispose() }
+        } catch { $erroGravacao = $_.Exception.Message }
+        $sw.Stop()
+        if ($capacidade) { Write-Host '' }
+        $velW = if ($sw.Elapsed.TotalSeconds -gt 0) { ($gravados * $bloco / 1MB) / $sw.Elapsed.TotalSeconds } else { 0 }
+
+        $sw.Restart()
+        $lidos = 0
+        $ruins = 0
+        $primeiroRuim = -1
+        if ($gravados -gt 0) {
+            $fs = [IO.File]::Open($arquivo, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+            try {
+                $rd = New-Object byte[] $bloco
+                for ($i = 0; $i -lt $gravados; $i++) {
+                    $n = 0
+                    while ($n -lt $rd.Length) {
+                        $r = $fs.Read($rd, $n, $rd.Length - $n)
+                        if ($r -le 0) { break }
+                        $n += $r
+                    }
+                    if ($n -ne $rd.Length) { $ruins++; if ($primeiroRuim -lt 0) { $primeiroRuim = $i }; break }
+                    $h = $sha.ComputeHash($rd)
+                    $igual = $true
+                    for ($k = 0; $k -lt $h.Length; $k++) { if ($h[$k] -ne $hashBuf[$k]) { $igual = $false; break } }
+                    if (-not $igual) { $ruins++; if ($primeiroRuim -lt 0) { $primeiroRuim = $i } }
+                    $lidos++
+                }
+            } finally { $fs.Dispose() }
+        }
+        $sw.Stop()
+        $velR = if ($sw.Elapsed.TotalSeconds -gt 0) { ($lidos * $bloco / 1MB) / $sw.Elapsed.TotalSeconds } else { 0 }
+        try { Remove-Item -LiteralPath $arquivo -Force -ErrorAction SilentlyContinue } catch { }
+
+        Write-Host ("  Gravou {0} | Leu {1} | Escrita {2:N1} MB/s | Leitura {3:N1} MB/s" -f (Format-GB ($gravados * $bloco)), (Format-GB ($lidos * $bloco)), $velW, $velR)
+        if ($erroGravacao) { Write-Item ("ERRO ao gravar: " + $erroGravacao) 'Red' }
+        if ($ruins -eq 0 -and -not $erroGravacao -and $gravados -eq $chunks) {
+            Write-Item 'OK: gravou e leu de volta sem nenhuma diferenca.' 'Green'
+        } elseif ($ruins -gt 0) {
+            Write-Item ("FALHOU: {0} trecho(s) corrompido(s). Primeiro erro em ~{1}." -f $ruins, (Format-GB ($primeiroRuim * $bloco))) 'Red'
+            $script:Falhas++
+        } else {
+            Write-Item 'ATENCAO: a gravacao parou antes do fim - pode ser capacidade falsa ou pendrive ruim.' 'Yellow'
+            $script:Falhas++
+        }
+    }
+    try { $sha.Dispose() } catch { }
+}
+
+# ----------------------------------------------------------------------------
+#  Formatar
+# ----------------------------------------------------------------------------
+
+function Invoke-Formatar {
+    Write-Secao 'FORMATAR PENDRIVES - FAT32 / MBR (PS2/OPL)'
+
+    if (-not (Test-Admin)) { throw 'Abra como Administrador (use FORMATAR-COMO-ADMIN-PS2.bat).' }
+    if ($Drives.Count -gt 0) { $letras = Normalizar-Letras $Drives } else { $letras = Select-Destinos '' }
+
+    Write-Item 'Feche o Explorer e qualquer programa que esteja usando os pendrives.' 'DarkGray'
+    foreach ($l in $letras) {
+        try {
+            $info = Assert-DestinoSeguro $l
+            Write-Host ''
+            Write-Host ("  {0}: | disco {1} | {2} | {3} | FS atual: {4}" -f $info.Letra, $info.Disco.Number, $info.Disco.FriendlyName, (Format-GB $info.Capacidade), $info.Volume.FileSystem) -ForegroundColor Cyan
+            if ($Simular) { Write-Item '[simulado] Clear-Disk + Initialize-Disk MBR + FAT32 + pasta destino' 'Yellow'; continue }
+            if (-not $Forcar -and (Read-Host '  Digite APAGAR para reformatar este pendrive') -ne 'APAGAR') { Write-Item 'pulado' 'DarkGray'; continue }
+
+            if ($info.Capacidade -gt 32GB) {
+                Write-Item ("AVISO: {0}: tem {1}. O Windows nao formata FAT32 acima de 32 GB." -f $info.Letra, (Format-GB $info.Capacidade)) 'Yellow'
+                Write-Item 'Use o programa FAT32 Format (guiformat) e depois volte para gravar (opcao 2).' 'Yellow'
+                if (-not $Forcar -and (Read-Host '  Tentar mesmo assim? (S/N)') -notmatch '^[SsYy]') { continue }
+            }
+
+            Clear-Disk -Number $info.Disco.Number -RemoveData -Confirm:$false -ErrorAction Stop
+            $d2 = Get-Disk -Number $info.Disco.Number
+            if ($d2.PartitionStyle -eq 'RAW') {
+                Initialize-Disk -Number $info.Disco.Number -PartitionStyle MBR -Confirm:$false -ErrorAction Stop
+            }
+            $part = New-Partition -DiskNumber $info.Disco.Number -UseMaximumSize -DriveLetter ([char]$info.Letra) -ErrorAction Stop
+            Format-Volume -Partition $part -FileSystem FAT32 -NewFileSystemLabel $script:NomeVolume -Confirm:$false -ErrorAction Stop | Out-Null
+            Start-Sleep -Seconds 2
+            $v2 = Get-Volume -DriveLetter $info.Letra -ErrorAction SilentlyContinue
+            $pasta = Get-PastaDestinoPendrive $info.Letra
+            $criou = $false
+            for ($i = 0; $i -lt 15; $i++) {
+                try {
+                    New-Item -ItemType Directory -Path $pasta -Force -ErrorAction Stop | Out-Null
+                    $criou = $true
+                    break
+                } catch { Start-Sleep -Seconds 1 }
+            }
+            if ($criou) {
+                Write-Item ("OK: {0}: formatado {1} / MBR. Pasta {2} criada." -f $info.Letra, $(if ($v2) { $v2.FileSystem } else { 'FAT32' }), $script:PastaDestino) 'Green'
+            } else {
+                Write-Item ("OK: {0}: formatado, mas nao consegui criar a pasta {1}. Crie manualmente." -f $info.Letra, $script:PastaDestino) 'Yellow'
+            }
+        } catch {
+            Write-Item ("FALHOU {0}: {1}" -f $l, $_.Exception.Message) 'Red'
+            $script:Falhas++
+        }
+    }
+}
+
+# ----------------------------------------------------------------------------
+#  Checagem PS2 / FAT32
+# ----------------------------------------------------------------------------
+
+function Invoke-Checagem {
+    Write-Secao 'CHECAGEM PS2 / FAT32'
+
+    $rows = @()
+    $origemNome = ''
+    if (Test-Path -LiteralPath $script:Manifest) {
+        $rows = @(Import-Csv -LiteralPath $script:Manifest)
+        $origemNome = 'manifesto'
+    } elseif (Test-Path -LiteralPath $Master) {
+        Write-Item 'Manifesto nao encontrado; lendo a pasta mestre diretamente...'
+        foreach ($f in @(Get-ArquivosMestre $Master)) {
+            $rows += [pscustomobject]@{ Path = $f.FullName.Substring($Master.Length).TrimStart('\'); Length = $f.Length; Hash = '' }
+        }
+        $origemNome = 'pasta mestre'
+    } else {
+        throw 'Nao encontrei manifesto nem pasta mestre. Rode Preparar primeiro.'
+    }
+
+    $totalBytes = 0L
+    $grandes = New-Object System.Collections.Generic.List[object]
+    $exts = @{}
+    $invalidos = New-Object System.Collections.Generic.List[string]
+    $longos = New-Object System.Collections.Generic.List[string]
+    $naoJogo = New-Object System.Collections.Generic.List[string]
+    $ul = New-Object System.Collections.Generic.List[string]
+    $nomes = @{}
+    $dup = 0
+    $nomeRuim = [regex]'[\x00-\x1F"*:<>?|]'
+
+    foreach ($r in $rows) {
+        $rel = [string]$r.Path
+        $len = [int64]$r.Length
+        $totalBytes += $len
+        $nome = [IO.Path]::GetFileName($rel)
+        $ext = [IO.Path]::GetExtension($nome).ToLowerInvariant()
+        if (-not $ext) { $ext = '(sem extensao)' }
+        if (-not $exts.ContainsKey($ext)) { $exts[$ext] = 0 }
+        $exts[$ext]++
+
+        if ($len -gt $script:LimiteFAT32) { $grandes.Add([pscustomobject]@{ Path = $rel; Length = $len }) }
+        if ($nome -match '^ul\.') { $ul.Add($rel) }
+        elseif ($ext -notin @('.iso', '.zso')) { $naoJogo.Add($rel) }
+
+        $partes = $rel -split '[\\/]'
+        foreach ($parte in $partes) {
+            if (-not $parte) { continue }
+            if ($nomeRuim.IsMatch($parte) -or $parte.EndsWith(' ') -or $parte.EndsWith('.')) { $invalidos.Add($rel); break }
+        }
+        if ($rel.Length -gt 240) { $longos.Add($rel) }
+
+        $nSeguro = Get-NomeDestinoSeguro $nome
+        if ($nomes.ContainsKey($nSeguro)) { $dup++ } else { $nomes[$nSeguro] = 1 }
+    }
+
+    $avisos = 0
+    Write-Item ("Origem: {0}   Arquivos: {1}   Tamanho: {2}" -f $origemNome, $rows.Count, (Format-GB $totalBytes))
+    Write-Item ("Pasta destino no pendrive: {0}" -f $script:PastaDestino)
+    Write-Host ''
+
+    if ($grandes.Count -gt 0) {
+        Write-Item ("BLOQUEIO: {0} arquivo(s) passam de 4 GB e NAO cabem em FAT32:" -f $grandes.Count) 'Red'
+        foreach ($g in ($grandes | Select-Object -First 15)) { Write-Item ("  {0}  ({1})" -f $g.Path, (Format-GB ([int64]$g.Length))) 'DarkRed' }
+        Write-Item 'Converta para USBExtreme (OPLUtil/USBUtil) ou use exFAT (OPL 1.2+).' 'Yellow'
+        $avisos++
+    } else {
+        Write-Item 'OK: nenhum arquivo passa do limite de 4 GB do FAT32.' 'Green'
+    }
+
+    if ($ul.Count -gt 0) {
+        Write-Item ("AVISO: {0} arquivo(s) USBExtreme (ul.*). Eles devem ficar na RAIZ do pendrive, nao na pasta {1}." -f $ul.Count, $script:PastaDestino) 'Yellow'
+        foreach ($x in ($ul | Select-Object -First 10)) { Write-Item ("  " + $x) 'DarkYellow' }
+        $avisos++
+    }
+    if ($naoJogo.Count -gt 0) {
+        Write-Item ("AVISO: {0} arquivo(s) nao sao .iso/.zso (o OPL pode nao reconhecer)." -f $naoJogo.Count) 'Yellow'
+        foreach ($x in ($naoJogo | Select-Object -First 10)) { Write-Item ("  " + $x) 'DarkYellow' }
+        $avisos++
+    } else {
+        Write-Item 'OK: todos os arquivos sao .iso ou .zso.' 'Green'
+    }
+    if ($invalidos.Count -gt 0) {
+        Write-Item ("AVISO: {0} arquivo(s) com nome problematico para FAT32 (serao ajustados ao copiar)." -f $invalidos.Count) 'Yellow'
+        foreach ($x in ($invalidos | Select-Object -First 10)) { Write-Item ("  " + $x) 'DarkYellow' }
+        $avisos++
+    } else {
+        Write-Item 'OK: nenhum caractere invalido FAT32 nos nomes.' 'Green'
+    }
+    if ($longos.Count -gt 0) {
+        Write-Item ("AVISO: {0} caminho(s) muito longos (>240 caracteres)." -f $longos.Count) 'Yellow'
+        foreach ($x in ($longos | Select-Object -First 10)) { Write-Item ("  " + $x) 'DarkYellow' }
+        $avisos++
+    } else {
+        Write-Item 'OK: sem caminhos muito longos.' 'Green'
+    }
+    if ($dup -gt 0) {
+        Write-Item ("AVISO: {0} arquivo(s) com nome repetido em pastas diferentes. Serao renomeados com (2), (3)... na pasta {1}." -f $dup, $script:PastaDestino) 'Yellow'
+        $avisos++
+    }
+
+    Write-Host ''
+    Write-Host '  Extensoes:' -ForegroundColor Cyan
+    $exts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 12 | ForEach-Object {
+        Write-Item ("{0,6}  {1}" -f $_.Value, $_.Key)
+    }
+
+    $rel = Join-Path $script:LogDir ("checagem_{0:yyyyMMdd_HHmmss}.txt" -f (Get-Date))
+    $linhas = @(
+        "Checagem PS2/FAT32 - $(Get-Date -Format s)",
+        "Origem: $origemNome",
+        "Arquivos: $($rows.Count)  Tamanho: $(Format-GB $totalBytes)",
+        "Pasta destino: $script:PastaDestino",
+        "Avisos: $avisos",
+        ''
+    )
+    if ($grandes.Count -gt 0) { $linhas += 'Arquivos >4GB (nao cabem em FAT32):'; $linhas += ($grandes | ForEach-Object { '  ' + $_.Path }); $linhas += '' }
+    if ($ul.Count -gt 0) { $linhas += 'USBExtreme (ul.*) - devem ficar na raiz:'; $linhas += ($ul | ForEach-Object { '  ' + $_ }); $linhas += '' }
+    if ($naoJogo.Count -gt 0) { $linhas += 'Nao ISO/ZSO:'; $linhas += ($naoJogo | ForEach-Object { '  ' + $_ }); $linhas += '' }
+    if ($invalidos.Count -gt 0) { $linhas += 'Nomes problematicos:'; $linhas += ($invalidos | ForEach-Object { '  ' + $_ }); $linhas += '' }
+    if ($longos.Count -gt 0) { $linhas += 'Caminhos longos:'; $linhas += ($longos | ForEach-Object { '  ' + $_ }); $linhas += '' }
+    Set-Content -LiteralPath $rel -Value $linhas -Encoding UTF8
+    Write-Host ''
+    Write-Item ("Relatorio salvo: {0}" -f $rel) 'DarkGray'
+    if ($avisos -eq 0) { Write-Item 'Nenhum aviso. Pode gravar.' 'Green' }
+}
+
+# ----------------------------------------------------------------------------
+#  Feedback e ejetar
+# ----------------------------------------------------------------------------
+
+function Invoke-BeepFim([bool]$ok) {
+    try {
+        if ($ok) {
+            [Console]::Beep(880, 180); Start-Sleep -Milliseconds 60
+            [Console]::Beep(1100, 220)
+        } else {
+            [Console]::Beep(300, 250); Start-Sleep -Milliseconds 80
+            [Console]::Beep(220, 350)
+        }
+    } catch { }
+}
+
+function Invoke-Ejetar([string[]]$letras) {
+    $shell = $null
+    try { $shell = New-Object -ComObject Shell.Application } catch { $shell = $null }
+    foreach ($l in @($letras)) {
+        $letra = $l.Trim().TrimEnd(':','\').ToUpper()
+        if ($letra -notmatch '^[A-Z]$') { continue }
+        $nome = $letra + ':'
+        $ok = $false
+        if ($shell) {
+            try {
+                $ns = $shell.Namespace(17) # Meu Computador / This PC
+                $item = $ns.ParseName($nome)
+                if (-not $item) { $item = $ns.ParseName($nome + '\') }
+                if ($item) {
+                    $verbo = $item.Verbs() | Where-Object { $_.Name -match 'ejeta|eject' } | Select-Object -First 1
+                    if ($verbo) { $verbo.DoIt(); $ok = $true }
+                }
+            } catch { }
+        }
+        if ($ok) {
+            Start-Sleep -Milliseconds 800
+            $ainda = Get-Volume -DriveLetter $letra -ErrorAction SilentlyContinue
+            if ($ainda) { Write-Item ("{0}: pedido de ejetar enviado, mas a unidade ainda aparece. Feche programas e tente Remover hardware com seguranca." -f $nome) 'Yellow' }
+            else { Write-Item ("{0}: ejetado com seguranca." -f $nome) 'Green' }
+        } else {
+            Write-Item ("{0}: nao consegui ejetar automaticamente. Use 'Remover hardware com seguranca' na barra de tarefas." -f $nome) 'Yellow'
+        }
+    }
+}
+
+# ----------------------------------------------------------------------------
+#  Status
+# ----------------------------------------------------------------------------
+
+function Invoke-Status {
+    Write-Secao 'STATUS DAS UNIDADES'
+
+    $vols = @(Get-VolumesRemoviveis)
+    if ($vols.Count -eq 0) {
+        Write-Item 'Nenhum pendrive removivel conectado.' 'Yellow'
+    } else {
+        $linhas = @()
+        foreach ($v in $vols) {
+            $linhas += [pscustomobject]@{
+                Pendrive = ($v.Letra + ':')
+                Rotulo   = $v.Rotulo
+                FS       = $v.FS
+                'GB'     = [math]::Round($v.Bytes / 1GB, 1)
+                LivreGB  = [math]::Round($v.Livre / 1GB, 1)
+                Disco    = $v.Disco
+                OffsetMB = $v.OffsetMB
+                Saude    = $v.Saude
+                Modelo   = $v.Modelo
+            }
+        }
+        Write-Host (($linhas | Format-Table -AutoSize | Out-String).TrimEnd())
+    }
+
+    Write-Host ''
+    Write-Item ("Pasta destino no pendrive: {0}" -f $script:PastaDestino)
+    if (Test-Path -LiteralPath $Master) {
+        $sz = 0L
+        $n = 0
+        Get-ChildItem -LiteralPath $Master -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $sz += $_.Length; $n++ }
+        Write-Item ("Mestre   : {0}  ({1} arquivo(s), {2})" -f $Master, $n, (Format-GB $sz)) 'Gray'
+    } else {
+        Write-Item ("Mestre   : {0} (ainda nao criado - use a opcao 1)" -f $Master) 'Yellow'
+    }
+    if (Test-Path -LiteralPath $script:Manifest) {
+        $rows = @(Import-Csv -LiteralPath $script:Manifest)
+        $grandes = @($rows | Where-Object { [int64]$_.Length -gt $script:LimiteFAT32 })
+        Write-Item ("Manifesto: {0} arquivo(s)  ({1} acima de 4 GB)" -f $rows.Count, $grandes.Count) 'Gray'
+    } else {
+        Write-Item 'Manifesto: nao existe (rode Preparar)' 'Yellow'
+    }
+}
+
+# ----------------------------------------------------------------------------
+#  Configurar / diagnostico / ajuda
+# ----------------------------------------------------------------------------
+
+function Invoke-Configurar {
+    Write-Secao 'CONFIGURAR KIT PS2'
+
+    Write-Item ("Pasta mestre: {0}" -f $Master)
+    $r = Read-Host '  Nova pasta mestre (Enter para manter)'
+    if ($r) {
+        $r = $r.Trim().Trim('"')
+        if ($r.Length -lt 3) { Write-Item 'Caminho muito curto - ignorado.' 'Yellow' }
+        elseif (-not (Get-Volume -DriveLetter $r.Substring(0, 1) -ErrorAction SilentlyContinue)) { Write-Item 'Unidade nao existe - ignorado.' 'Yellow' }
+        else {
+            $script:Master = $r.TrimEnd('\')
+            $script:Cfg['Master'] = $script:Master
+        }
+    }
+
+    Write-Item ("Pasta destino no pendrive: {0}" -f $script:PastaDestino)
+    $p = Read-Host '  Nova pasta destino (Enter para manter; padrao DVD)'
+    if ($p) {
+        try {
+            $nova = Normalize-PastaDestino $p
+            $script:PastaDestino = $nova
+            $script:Cfg['PastaDestino'] = $nova
+        } catch { Write-Item $_.Exception.Message 'Yellow' }
+    }
+
+    $v = Read-Host ("  Verificacao [Completa/Rapida/Nenhuma] (atual: {0})" -f $script:Cfg['Verificar'])
+    if ($v -in @('Completa', 'Rapida', 'Nenhuma')) { $script:Cfg['Verificar'] = $v; $Verificar = $v }
+
+    $p = Read-Host ("  Pendrives em paralelo (1 a 8, atual: {0})" -f $script:Cfg['Paralelo'])
+    $n = 0
+    if ([int]::TryParse($p, [ref]$n) -and $n -ge 1 -and $n -le 8) { $script:Cfg['Paralelo'] = [string]$n; $Paralelo = $n }
+
+    $nv = Read-Host ("  Nome do volume ao formatar (atual: {0}, Enter para manter)" -f $script:NomeVolume)
+    if ($nv) {
+        $nv = ($nv.Trim() -replace '[^A-Za-z0-9 _-]', '')
+        if (-not $nv) { Write-Item 'Nome invalido - ignorado.' 'Yellow' }
+        elseif ($nv.Length -gt 11) { Write-Item 'Nome muito longo (maximo 11 caracteres) - ignorado.' 'Yellow' }
+        else { $script:NomeVolume = $nv; $script:Cfg['NomeVolume'] = $nv }
+    }
+
+    Save-Config $script:Cfg
+    Write-Item 'Configuracao salva em config.ini' 'Green'
+}
+
+function Invoke-Diagnostico {
+    Write-Secao 'DIAGNOSTICO'
+
+    Write-Item ("Data        : {0}" -f (Get-Date).ToString('s'))
+    Write-Item ("Computador  : {0}" -f $env:COMPUTERNAME)
+    Write-Item ("Windows     : {0}" -f [Environment]::OSVersion.VersionString)
+    Write-Item ("PowerShell  : {0}" -f $PSVersionTable.PSVersion)
+    Write-Item ("Administrador: {0}" -f (Test-Admin))
+    Write-Item ("Pasta do kit: {0}" -f $script:Root)
+    Write-Item ("Mestre      : {0}  (existe: {1})" -f $Master, (Test-Path -LiteralPath $Master))
+    Write-Item ("Pasta destino: {0}" -f $script:PastaDestino)
+    if (Test-Path -LiteralPath $script:Manifest) {
+        $rows = @(Import-Csv -LiteralPath $script:Manifest)
+        $grandes = @($rows | Where-Object { [int64]$_.Length -gt $script:LimiteFAT32 })
+        Write-Item ("Manifesto   : {0} arquivo(s), {1} acima de 4 GB" -f $rows.Count, $grandes.Count)
+    } else {
+        Write-Item 'Manifesto   : nao existe'
+    }
+    Write-Item ("Paralelo    : {0}   Verificacao: {1}" -f $Paralelo, $Verificar)
+
+    Write-Host ''
+    Write-Host '  Discos USB:' -ForegroundColor Cyan
+    $usb = @(Get-Disk -ErrorAction SilentlyContinue | Where-Object BusType -eq 'USB')
+    if ($usb.Count -eq 0) { Write-Item 'nenhum' }
+    else {
+        Write-Host (($usb | Select-Object Number, FriendlyName, @{n = 'GB'; e = { [math]::Round($_.Size / 1GB, 1) } }, HealthStatus, OperationalStatus, PartitionStyle | Format-Table -AutoSize | Out-String).TrimEnd())
+    }
+
+    Write-Host '  Volumes removiveis:' -ForegroundColor Cyan
+    $vols = @(Get-VolumesRemoviveis)
+    if ($vols.Count -eq 0) { Write-Item 'nenhum' }
+    else {
+        Write-Host (($vols | Select-Object Letra, FS, @{n = 'GB'; e = { [math]::Round($_.Bytes / 1GB, 1) } }, @{n = 'LivreGB'; e = { [math]::Round($_.Livre / 1GB, 1) } }, OffsetMB, Modelo | Format-Table -AutoSize | Out-String).TrimEnd())
+    }
+
+    try {
+        $mp = Get-MpComputerStatus -ErrorAction SilentlyContinue
+        if ($mp) { Write-Item ("Antivirus em tempo real: {0}" -f $mp.RealTimeProtectionEnabled) }
+    } catch { }
+
+    Write-Host ''
+    Write-Host '  Erros de disco nas ultimas 24h:' -ForegroundColor Cyan
+    try {
+        $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = (Get-Date).AddHours(-24) } -ErrorAction SilentlyContinue |
+            Where-Object { $_.ProviderName -match 'disk|volmgr|Ntfs|storahci|usbstor|USBSTOR' -and $_.LevelDisplayName -in @('Erro', 'Aviso', 'Error', 'Warning') } |
+            Select-Object -First 10 TimeCreated, ProviderName, Id, LevelDisplayName)
+        if ($ev.Count -eq 0) { Write-Item 'nenhum' 'Green' }
+        else { Write-Host (($ev | Format-Table -AutoSize | Out-String).TrimEnd()) }
+    } catch { Write-Item 'nao foi possivel ler o log do sistema' 'DarkGray' }
+}
+
+function Show-Ajuda {
+    Write-Secao 'AJUDA - KIT DE JOGOS PS2 (OPL)'
+    Write-Host @'
+  PASSO 1 - PREPARAR (so uma vez por colecao)
+     Conecte o pendrive/HD com os jogos e escolha a opcao 1.
+     O kit copia tudo para o SSD (pasta mestre) e cria o manifesto.
+     Se os jogos ja estao numa pasta do computador, use a opcao 2
+     (nao copia de novo, so aponta o mestre para essa pasta).
+
+  PASSO 2 - GRAVAR
+     Conecte os pendrives e escolha a opcao 2.
+     O kit exige FAT32, cria a pasta DVD e copia os jogos para ela.
+     Mostra porcentagem, velocidade e tempo que falta. Ao terminar,
+     apita e oferece ejetar os pendrives OK.
+
+  PASSO 3 - VERIFICAR (recomendado)
+     A opcao 3 le cada pendrive e compara tamanho + SHA256 com o mestre.
+
+  PASTA DE DESTINO
+     O padrao e DVD (o OPL procura jogos em DVD). Para mudar, use a
+     opcao 8 (Configurar kit) ou edite PastaDestino= no config.ini.
+     O kit cria a pasta automaticamente no pendrive.
+
+  LIMITE DE 4 GB (IMPORTANTE)
+     FAT32 nao aceita arquivo maior que 4 GB. Muitos jogos de DVD
+     passam desse tamanho. Opcoes:
+       - converter o jogo para USBExtreme com OPLUtil/USBUtil
+         (os arquivos ul.* devem ficar na RAIZ do pendrive), ou
+       - usar exFAT (suportado pelo OPL 1.2 ou mais novo).
+     O kit avisa e ignora esses arquivos na gravacao FAT32.
+
+  FORMATAR (opcao 5)
+     Formata em FAT32 com particao MBR e cria a pasta DVD.
+     Precisa rodar como Administrador: use FORMATAR-COMO-ADMIN-PS2.bat.
+     APAGA TUDO do pendrive. O Windows nao formata FAT32 acima de
+     32 GB; nesse caso use o programa FAT32 Format (guiformat).
+
+  DICAS
+     - Feche o Explorer durante a gravacao.
+     - Use as portas USB traseiras ou um hub com fonte.
+     - Nao adicione/remova arquivos depois de gravar: o OPL gosta de
+       arquivos sem fragmentacao.
+     - Se um pendrive falhar, grave de novo: o que ja existe e aproveitado.
+     - Nomes de jogos nao precisam de ID (SLUS/SLES), mas ajudam a
+       organizar. O OPL 0.9.3+ aceita qualquer nome .iso/.zso.
+'@ -ForegroundColor Gray
+}
+
+# ----------------------------------------------------------------------------
+#  Menu principal
+# ----------------------------------------------------------------------------
+
+function Get-ResumoMestre {
+    if (-not (Test-Path -LiteralPath $Master)) { return 'NAO CRIADO - use a opcao 1' }
+    $sz = 0L
+    $n = 0
+    Get-ChildItem -LiteralPath $Master -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $sz += $_.Length; $n++ }
+    $man = if (Test-Path -LiteralPath $script:Manifest) { 'manifesto OK' } else { 'SEM manifesto (opcao 7)' }
+    return ("{0} arquivo(s), {1} - {2}" -f $n, (Format-GB $sz), $man)
+}
+
+function Show-Menu {
+    while ($true) {
+        try { Clear-Host } catch { }
+        Write-Host ''
+        Write-Host '  ==============================================================' -ForegroundColor DarkCyan
+        Write-Host ("    DUPLICAR PENDRIVES DE JOGOS PS2  v{0}" -f $script:Version) -ForegroundColor Cyan
+        Write-Host '  ==============================================================' -ForegroundColor DarkCyan
+        Write-Host ("   Mestre   : {0}" -f $Master) -ForegroundColor Gray
+        Write-Host ("              {0}" -f (Get-ResumoMestre)) -ForegroundColor DarkGray
+        Write-Host ("   Destino  : {0}\ (pasta no pendrive)" -f $script:PastaDestino) -ForegroundColor Gray
+        $pend = @(Get-VolumesRemoviveis)
+        $txtPend = if ($pend.Count -eq 0) { 'nenhum' } else { (($pend | ForEach-Object { $_.Letra + ':' }) -join ', ') }
+        Write-Host ("   Pendrives: {0}" -f $txtPend) -ForegroundColor Gray
+        Write-Host ''
+        Write-Host '   1 - Preparar pasta de jogos (mestre)'
+        Write-Host '   2 - Gravar pendrives (jogos na pasta DVD)'
+        Write-Host '   3 - Verificar pendrives'
+        Write-Host '   4 - Testar pendrive (velocidade e integridade)'
+        Write-Host '   5 - Formatar pendrive FAT32/MBR (precisa Admin)'
+        Write-Host '   6 - Status das unidades'
+        Write-Host '   7 - Recriar manifesto do mestre'
+        Write-Host '   8 - Configurar kit (mestre, pasta destino, paralelo, verificacao)'
+        Write-Host '   9 - Diagnostico'
+        Write-Host '   C - Checagem PS2/FAT32 (jogos >4GB, nomes, formatos)'
+        Write-Host '   A - Ajuda'
+        Write-Host '   0 - Sair'
+        Write-Host ''
+        $op = (Read-Host '   Opcao').Trim().ToUpper()
+
+        try {
+            switch ($op) {
+                '1' { Invoke-Preparar }
+                '2' { Invoke-Gravar }
+                '3' { Invoke-Verificar }
+                '4' {
+                    $r = Read-Host '   Teste completo de capacidade (grava o pendrive todo, demorado)? (s/N)'
+                    if ($r -match '^[SsYy]') { Invoke-Testar -Completo } else { Invoke-Testar }
+                }
+                '5' {
+                    if (-not (Test-Admin)) {
+                        Write-Item 'Para formatar, feche e abra FORMATAR-COMO-ADMIN-PS2.bat (pede permissao do Windows).' 'Yellow'
+                    } else { Invoke-Formatar }
+                }
+                '6' { Invoke-Status }
+                '7' {
+                    if (-not (Test-Path -LiteralPath $Master)) { Write-Item 'Mestre nao existe ainda.' 'Yellow' }
+                    else {
+                        Write-Item 'Recriando manifesto (pode demorar)...'
+                        $n = New-Manifesto -Raiz $Master
+                        Write-Item ("OK: {0} arquivo(s) no manifesto." -f $n) 'Green'
+                    }
+                }
+                '8' { Invoke-Configurar }
+                '9' { Invoke-Diagnostico }
+                'C' { Invoke-Checagem }
+                'A' { Show-Ajuda }
+                '0' { return }
+                default { Write-Item 'Opcao invalida.' 'Yellow' }
+            }
+        } catch {
+            Write-Host ''
+            Write-Item ("ERRO: " + $_.Exception.Message) 'Red'
+            $script:Falhas++
+        }
+
+        Write-Host ''
+        Read-Host '   Enter para voltar ao menu' | Out-Null
+    }
+}
+
+# ----------------------------------------------------------------------------
+#  Execucao
+# ----------------------------------------------------------------------------
+
+try {
+    switch ($Modo) {
+        'Status' { Invoke-Status }
+        'Preparar' { Invoke-Preparar }
+        'Gravar' { Invoke-Gravar }
+        'Verificar' { Invoke-Verificar }
+        'Testar' { Invoke-Testar }
+        'Formatar' { Invoke-Formatar }
+        'Diagnostico' { Invoke-Diagnostico }
+        'Checagem' { Invoke-Checagem }
+        'Ajuda' { Show-Ajuda }
+        default { Show-Menu }
+    }
+} catch {
+    Write-Host ''
+    Write-Host ("ERRO: " + $_.Exception.Message) -ForegroundColor Red
+    exit 1
+}
+if ($script:Falhas -gt 0) { exit 1 }
+

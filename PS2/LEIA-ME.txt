@@ -1,0 +1,67 @@
+=============================================================
+  DUPLICAR PENDRIVES DE JOGOS PS2  -  LEIA-ME
+=============================================================
+
+COMO USAR (3 PASSOS)
+
+1) PREPARAR (so uma vez por colecao)
+   - Coloque os jogos em uma pasta (ISO ou ZSO).
+   - Clique duas vezes em ABRIR-KIT-PS2.bat (ou o ABRIR-KIT.bat raiz).
+   - Opcao 1: copie dos pendrives/HD de origem para o SSD (mestre).
+   - Opcao 2: aponte para uma pasta ja existente no computador.
+
+2) GRAVAR
+   - Conecte os pendrives (4 a 6 por vez).
+   - Opcao 2. O kit exige FAT32 e copia os jogos para a pasta DVD.
+   - Escolha os pendrives (T = todos).
+   - Acompanhe porcentagem, velocidade e tempo que falta.
+   - Quando aparecer OK, pode retirar (use Remover hardware com seguranca).
+
+3) VERIFICAR (recomendado)
+   - Opcao 3: le cada pendrive e compara tamanho + SHA256 com o mestre.
+
+O QUE O KIT FAZ
+
+  - Prepara a pasta de jogos no SSD (mestre) com manifesto SHA256.
+  - Grava os jogos em FAT32/MBR para a pasta DESTINO do pendrive.
+  - Cria a pasta dentro do pendrive automaticamente (padrao: DVD).
+  - Confere cada pendrive depois da gravacao.
+  - Testa velocidade e integridade do pendrive (opcao 4).
+  - Formata em FAT32/MBR (opcao 5, precisa Administrador).
+
+PASTA DESTINO
+
+  O padrao e DVD (a pasta que o OPL procura para jogos).
+  Para mudar, use a opcao 8 (Configurar kit) ou edite no config.ini:
+      PastaDestino=DVD
+
+  O kit cria a pasta no pendrive durante a gravacao ou o formatar.
+
+LIMITE DE 4 GB (IMPORTANTE)
+
+  O FAT32 nao aceita arquivo maior que 4 GB.
+  Muitos jogos de PS2 (DVD5/DVD9) passam desse tamanho.
+  O kit detecta esses arquivos, avisa e nao os grava no pendrive FAT32.
+  Opcoes recomendadas para jogos >4 GB:
+    - Converter para USBExtreme com OPLUtil/USBUtil.
+      (arquivos ul.* devem ficar na RAIZ do pendrive).
+    - Usar exFAT (suportado pelo OPL 1.2 ou mais novo).
+  Arquivos USBExtreme (ul.*) sao ignorados pela gravacao na pasta DVD.
+
+REQUISITOS
+
+  - Windows 10 ou 11 (PowerShell 5.1 vem junto).
+  - SSD no PC para a copia mestre (tamanha igual aos jogos).
+  - Pendrive em FAT32 para uso (o kit usa FAT32/MBR por padrao).
+
+DICAS
+
+  - Nao abra as pastas no Explorer durante a gravacao.
+  - Use as portas USB traseiras ou hub com fonte.
+  - Feche o Explorer antes de formatar ou gravar.
+  - O OPL prefere arquivos sem fragmentacao; copia sequential do kit.
+
+SE ALGO DER ERRADO
+
+  - Veja a pasta logs\ e o relatorio mais recente (relatorio_*.txt).
+  - O DIAGNOSTICO.bat mostra versao, discos, antivirus e erros recentes.

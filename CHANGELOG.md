@@ -1,5 +1,14 @@
 # Changelog
 
+## Kit PS2 - 2026-11-27
+
+- Versao separada do kit para gravar jogos de PS2 (para OPL) em pendrive FAT32.
+- Preparacao: pasta de jogos (mestre) com manifesto SHA256 (copiar de origem ou apontar pasta existente).
+- Gravacao: exige FAT32, cria pasta destino no pendrive (padrao DVD) e copia os jogos para ela.
+- Limite de 4 GB: jogos maiores nao cabem em FAT32; o kit avisa, ignora e sugere USBExtreme/exFAT.
+- Arquivos USBExtreme (ul.*) ignorados na gravacao na pasta DVD.
+- Novos modos: Checagem, Status, Diagnostico, Configurar (pasta destino, mestre, volume, paralelo).
+
 ## v1.0.4 - 2026-11-27
 
 - Opcao de verificacao na hora de gravar (Completa/Rapida/Nenhuma) antes de comecar

@@ -8,6 +8,28 @@ mostrando porcentagem, velocidade e tempo restante.
 
 Nao precisa instalar nada: usa o PowerShell que ja vem no Windows 10/11.
 
+## Versao PS2 (jogos)
+
+Existe uma versao separada do kit para gravar jogos de PS2 (para usar com o
+Open PS2 Loader) em pendrive **FAT32**.
+
+- Arquivo principal: `PS2/DuplicarPendrivePS2.ps1` (menu proprio).
+- Abre em: `ABRIR-KIT-PS2.bat` (raiz) ou `PS2/ABRIR-KIT-PS2.bat`.
+
+Resumo do fluxo novo:
+
+1. **Preparar** a pasta de jogos (mestre no SSD).
+2. **Gravar** nos pendrives, que ficam formatados em FAT32/MBR.
+3. Os jogos sao copiados para a pasta **DVD** no pendrive (padrao; configurar
+   em `PastaDestino` no `config.ini`).
+4. **Verificar** depois da gravacao.
+
+Ponto importante: **FAT32 nao aceita arquivo acima de 4 GB**, e muitos jogos de
+PS2 passam desse limite. O kit detecta e avisa; para esses jogos use USBExtreme
+(OPLUtil/USBUtil, com os arquivos `ul.*` na raiz) ou exFAT (OPL 1.2+).
+
+Guia completo: `PS2/LEIA-ME.txt`.
+
 ## Como usar (menu)
 
 Clique duas vezes em **ABRIR-KIT.bat**.

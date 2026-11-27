@@ -20,3 +20,10 @@ System Volume Information/
 *.tmp
 *.bak
 
+# Kit PS2
+PS2/config.ini
+PS2/manifest*.csv
+PS2/lista_origem.csv
+PS2/logs/*
+!PS2/logs/.gitkeep
+
