@@ -50,6 +50,7 @@ $script:ConfigPath = Join-Path $script:Root 'config.ini'
 $script:Manifest = Join-Path $script:Root 'manifest.csv'
 $script:ListaOrigem = Join-Path $script:Root 'lista_origem.csv'
 $script:Falhas = 0
+$script:Version = '1.0.0'
 if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
 
 # ----------------------------------------------------------------------------
@@ -1427,7 +1428,7 @@ function Show-Menu {
         try { Clear-Host } catch { }
         Write-Host ''
         Write-Host '  ==============================================================' -ForegroundColor DarkCyan
-        Write-Host '    DUPLICAR PENDRIVES DE MUSICA' -ForegroundColor Cyan
+        Write-Host ("    DUPLICAR PENDRIVES DE MUSICA  v{0}" -f $script:Version) -ForegroundColor Cyan
         Write-Host '  ==============================================================' -ForegroundColor DarkCyan
         Write-Host ("   Mestre   : {0}" -f $Master) -ForegroundColor Gray
         Write-Host ("              {0}" -f (Get-ResumoMestre)) -ForegroundColor DarkGray
