@@ -1,0 +1,22 @@
+# Artefatos locais / dados pessoais
+config.ini
+manifest.csv
+lista_origem.csv
+logs/*
+!logs/.gitkeep
+*.log
+
+# ZIPs e staging
+*.zip
+_kit_limpo_stage/
+
+# Windows
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+System Volume Information/
+
+# Temporarios
+*.tmp
+*.bak
+

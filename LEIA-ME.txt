@@ -1,0 +1,54 @@
+==========================================================
+  DUPLICAR PENDRIVES DE MUSICA  -  LEIA-ME
+==========================================================
+
+COMO USAR (3 passos)
+
+1) PREPARAR (so uma vez por computador)
+   - Conecte o pendrive com a colecao original
+   - Clique duas vezes em ABRIR-KIT.bat
+   - Escolha a opcao 1 e informe a letra do pendrive
+   - Espere terminar (copia para o SSD e cria o manifesto)
+
+2) GRAVAR
+   - Conecte de 4 a 6 pendrives vazios
+   - Abra ABRIR-KIT.bat e escolha a opcao 2
+   - Escolha os pendrives (T = todos)
+   - Acompanhe porcentagem, velocidade e tempo que falta
+   - Quando aparecer OK, pode retirar
+     (use "Remover hardware com seguranca")
+
+3) VERIFICAR (recomendado)
+   - Opcao 3: le cada pendrive e compara com o mestre
+
+ARQUIVOS
+  ABRIR-KIT.bat ............ menu principal
+  FORMATAR-COMO-ADMIN.bat .. formata FAT32/MBR (APAGA TUDO)
+  TESTAR-PENDRIVE.bat ...... mede velocidade e testa integridade
+  DIAGNOSTICO.bat .......... informacoes para suporte
+  DuplicarPendrive.ps1 ..... programa (nao precisa abrir)
+  config.ini ............... pasta do mestre, paralelo, verificacao
+  manifest.csv ............. lista com hash de cada arquivo (criado no Preparar)
+  logs\ .................... relatorios de cada rodada
+
+NOVIDADES
+  - Mostra % no titulo da janela e apita ao terminar
+  - Oferece ejetar com seguranca os pendrives OK
+  - Opcao C: pre-checagem FAT32/radio (limite 999 itens, nomes, formatos)
+  - ZIP LIMPO: versao portatil sem manifest da sua colecao
+
+REQUISITOS
+  Windows 10 ou 11 (PowerShell 5.1 ja vem instalado)
+  Espaco no SSD para a copia mestre (mesmo tamanho da colecao)
+
+DICAS
+  - Nao abra as pastas no Explorer durante a gravacao
+  - Use as portas USB traseiras ou um hub com fonte
+  - Se um pendrive falhar, grave de novo: o que ja existe e aproveitado
+  - Desconfie de pendrive lento ou de capacidade falsa:
+    rode TESTAR-PENDRIVE.bat (teste completo grava o pendrive todo)
+
+SE ALGO DER ERRADO
+  Veja a pasta logs\ e o relatorio mais recente (relatorio_*.txt).
+  O DIAGNOSTICO.bat mostra versao do Windows, discos, antivirus e
+  erros recentes de disco.
