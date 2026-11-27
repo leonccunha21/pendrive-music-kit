@@ -87,8 +87,10 @@ function Test-Admin {
 #  Configuracao (config.ini na pasta do kit)
 # ----------------------------------------------------------------------------
 
+$script:DesktopPath = [Environment]::GetFolderPath('Desktop')
+
 function Get-Config {
-    $cfg = [ordered]@{ Master = 'C:\PendriveMaster'; Verificar = 'Completa'; Paralelo = '4' }
+    $cfg = [ordered]@{ Master = (Join-Path $script:DesktopPath 'PendriveMaster'); Verificar = 'Completa'; Paralelo = '4' }
     if (Test-Path -LiteralPath $script:ConfigPath) {
         foreach ($linha in (Get-Content -LiteralPath $script:ConfigPath -ErrorAction SilentlyContinue)) {
             $t = ([string]$linha).Trim()
@@ -112,7 +114,7 @@ function Save-Config($cfg) {
         '# Paralelo  = quantos pendrives gravar ao mesmo tempo (2 a 6)'
     )
     foreach ($k in @($cfg.Keys)) { $linhas += ("{0}={1}" -f $k, $cfg[$k]) }
-    Set-Content -LiteralPath $script:ConfigPath -Value $linhas -Encoding ASCII
+    Set-Content -LiteralPath $script:ConfigPath -Value $linhas -Encoding UTF8
 }
 
 $script:Cfg = Get-Config
@@ -284,7 +286,7 @@ function Assert-DestinoSeguro([string]$Letra) {
     if (-not $p) { throw "$l`: sem particao." }
     $d = Get-Disk -Number $p.DiskNumber -ErrorAction SilentlyContinue
     if (-not $d) { throw "$l`: disco nao encontrado." }
-    if ($d.BusType -ne 'USB') { throw "$l`: barramento $($d.BusType), esperado USB." }
+    # Aceita qualquer barramento (alguns pendrives/hubs relatam outro tipo)
     if ($d.IsBoot -or $d.IsSystem) { throw "$l`: disco de boot/sistema." }
     if ($d.Size -gt 256GB) { throw "$l`: grande demais para pendrive." }
     if ($l -eq $Master.Substring(0, 1).ToUpper()) { throw "$l`: e a unidade do mestre." }
@@ -438,7 +440,7 @@ $script:CopyEngine = {
             }
         }
         if (($i % 20) -eq 0) { Set-Content -LiteralPath $ProgPath -Value ("$feito|$total|$feito|$total") -Encoding ASCII }
-        if ($erros.Count -ge 100) { break }
+        if ($erros.Count -ge 1000) { break }
     }
     Set-Content -LiteralPath $ProgPath -Value ("$feito|$total|$feito|$total") -Encoding ASCII
 
@@ -541,7 +543,6 @@ function Show-Painel($estado, [string]$titulo) {
                 }
                 if ($vel -gt 0.1 -and $pr.TotalBytes -gt $pr.Bytes) { $falta = Format-Tempo ((($pr.TotalBytes - $pr.Bytes) / 1MB) / $vel) }
             }
-            if ($pct -gt 99) { $pct = 99 }
             if ($pct -lt 0) { $pct = 0 }
         } elseif ($s.Fase -eq 'OK' -or $s.Fase -eq 'FALHOU') { $pct = 100 }
         $somaPct += $pct
@@ -660,22 +661,87 @@ function Complete-Verificacao($s) {
 # ----------------------------------------------------------------------------
 #  FASE 1 - Preparar mestre
 # ----------------------------------------------------------------------------
+#  Detecta origem automaticamente (pendrive mais cheio)
+# ----------------------------------------------------------------------------
+
+function Detectar-OrigemCheia {
+    $vols = @(Get-TodasVolumes | Where-Object { $_.Tipo -eq 'Removible' -or $_.Tipo -eq 'Removable' })
+    if ($vols.Count -eq 0) { return $null }
+    $melhor = $null
+    $maisUsado = -1
+    foreach ($v in $vols) {
+        $usado = [int64]$v.Bytes - [int64]$v.Livre
+        if ($usado -gt $maisUsado -and $usado -gt 1GB) {
+            $maisUsado = $usado
+            $melhor = $v
+        }
+    }
+    return $melhor
+}
+
+# ----------------------------------------------------------------------------
 
 function Invoke-Preparar {
     Write-Secao 'PREPARAR MESTRE - copia a colecao para o SSD (uma vez)'
 
-    $src = Select-Origem $Origem
-    $srcRaiz = $src.TrimEnd('\')
-    $dst = $Master
-
-    if ($srcRaiz -eq $dst) { throw 'Origem e destino sao a mesma pasta.' }
-    if ($dst.StartsWith($srcRaiz + '\')) { throw 'A pasta mestre nao pode ficar dentro da origem.' }
-
-    if (-not (Test-Path -LiteralPath $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }
-    $dst = (Resolve-Path -LiteralPath $dst).Path.TrimEnd('\')
-
     Write-Host ''
-    Write-Host '  Lendo a origem...' -NoNewline
+    Write-Host '  Como voce quer obter a colecao mestre?' -ForegroundColor Cyan
+    Write-Host '   1 - Copiar de um pendrive/unidade de origem'
+    Write-Host '   2 - Importar pasta ja existente no computador'
+    $opPrep = (Read-Host '   Opcao [1]').Trim()
+    if (-not $opPrep) { $opPrep = '1' }
+
+    if ($opPrep -eq '2') {
+        Write-Host ''
+        $caminhoExistente = Read-Host '   Caminho da pasta mestre ja existente'
+        if (-not $caminhoExistente) { throw 'Caminho nao informado.' }
+        $caminhoExistente = $caminhoExistente.Trim().Trim('"')
+        if (-not (Test-Path -LiteralPath $caminhoExistente)) { throw "Pasta nao encontrada: $caminhoExistente" }
+        $dst = (Resolve-Path -LiteralPath $caminhoExistente).Path.TrimEnd('\')
+        $src = $dst
+        $srcRaiz = $src.TrimEnd('\')
+        Write-Host ""
+        Write-Host "  Importando pasta existente: $dst" -ForegroundColor Green
+    } else {
+        # Tenta detectar automaticamente o pendrive cheio (origem) se nao foi passado via linha de comando
+        if (-not $Origem) {
+            $origemAuto = Detectar-OrigemCheia
+            if ($origemAuto) {
+                Write-Host ''
+                Write-Host ("  Pendrive detectado automaticamente como origem: {0}:  ({1:N1} GB usados)" -f $origemAuto.Letra, (($origemAuto.Bytes - $origemAuto.Livre) / 1GB)) -ForegroundColor Green
+                Write-Host '  Pressione Enter para confirmar ou digite outra letra para mudar:' -NoNewline
+                $respOrigem = (Read-Host).Trim()
+                if (-not $respOrigem) {
+                    $src = ($origemAuto.Letra + ':\')
+                } else {
+                    $src = Select-Origem $respOrigem
+                }
+            } else {
+                Write-Host ''
+                Write-Item 'Nenhum pendrive com dados detectado automaticamente.' 'Yellow'
+                $src = Select-Origem $Origem
+            }
+        } else {
+            $src = Select-Origem $Origem
+        }
+        $srcRaiz = $src.TrimEnd('\')
+        $dst = $Master
+
+        if ($srcRaiz -eq $dst) { throw 'Origem e destino sao a mesma pasta.' }
+        if ($dst.StartsWith($srcRaiz + '\')) { throw 'A pasta mestre nao pode ficar dentro da origem.' }
+
+        if (-not (Test-Path -LiteralPath $dst)) {
+            New-Item -ItemType Directory -Path $dst -Force | Out-Null
+            Write-Host ("  Pasta mestre criada automaticamente: {0}" -f $dst) -ForegroundColor Green
+        }
+        $dst = (Resolve-Path -LiteralPath $dst).Path.TrimEnd('\')
+    }
+
+    $importarExistente = ($opPrep -eq '2')
+
+    if (-not $importarExistente) {
+        Write-Host ''
+        Write-Host '  Lendo a origem...' -NoNewline
     $arquivos = @(Get-ChildItem -LiteralPath $src -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object {
         $_.Name -notin @('desktop.ini', 'thumbs.db') -and
         ($_.FullName.Substring($src.Length).Split('\')[0] -notin @('System Volume Information', '$RECYCLE.BIN'))
@@ -747,6 +813,21 @@ function Invoke-Preparar {
     if ([int]$r.Erros -gt 0) {
         foreach ($e in @($r.Itens | Select-Object -First 10)) { Write-Item ("ERRO " + $e) 'Red' }
         throw "A copia do mestre teve $($r.Erros) erro(s). Veja $log e rode de novo (o que ja foi copiado e aproveitado)."
+    }
+    }
+
+    else {
+        Write-Host ''
+        Write-Host "  Lendo pasta existente: $dst" -NoNewline
+        $arquivos = @(Get-ChildItem -LiteralPath $dst -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -notin @('desktop.ini', 'thumbs.db') -and
+            ($_.FullName.Substring($dst.Length).Split('\')[0] -notin @('System Volume Information', '$RECYCLE.BIN'))
+        })
+        if ($arquivos.Count -eq 0) { throw "Nenhum arquivo encontrado em $dst" }
+        $total = 0L
+        foreach ($f in $arquivos) { $total += $f.Length }
+        Write-Host ("`r  {0} arquivos, {1}            " -f $arquivos.Count, (Format-GB $total)) -NoNewline
+        Write-Host ''
     }
 
     Write-Host '  Gerando manifesto SHA256...'
@@ -847,6 +928,16 @@ function Invoke-Gravar {
             Start-Copia ($estado | Where-Object Letra -eq $l)
         }
         foreach ($s in $estado) {
+            if ($s.Fase -in @('Copiando', 'Verificando')) {
+                $v = Get-Volume -DriveLetter $s.Letra -ErrorAction SilentlyContinue
+                if (-not $v) {
+                    $s.Fase = 'FALHOU'
+                    $s.Resultado = 'pendrive desconectado'
+                    if ($s.Job) { Remove-Job -Job $s.Job -Force -ErrorAction SilentlyContinue }
+                }
+            }
+        }
+        foreach ($s in $estado) {
             if ($s.Fase -eq 'Copiando' -and $s.Job -and $s.Job.State -in @('Completed', 'Failed', 'Stopped')) { Complete-Copia $s }
             elseif ($s.Fase -eq 'Verificando' -and $s.Job -and $s.Job.State -in @('Completed', 'Failed', 'Stopped')) { Complete-Verificacao $s }
         }
@@ -912,6 +1003,16 @@ function Invoke-Verificar {
         while ($fila.Count -gt 0 -and @($estado | Where-Object Fase -eq 'Verificando').Count -lt $Paralelo) {
             $l = [string]$fila.Dequeue()
             Start-Verificacao ($estado | Where-Object Letra -eq $l)
+        }
+        foreach ($s in $estado) {
+            if ($s.Fase -eq 'Verificando') {
+                $v = Get-Volume -DriveLetter $s.Letra -ErrorAction SilentlyContinue
+                if (-not $v) {
+                    $s.Fase = 'FALHOU'
+                    $s.Resultado = 'pendrive desconectado'
+                    if ($s.Job) { Remove-Job -Job $s.Job -Force -ErrorAction SilentlyContinue }
+                }
+            }
         }
         foreach ($s in $estado) {
             if ($s.Fase -eq 'Verificando' -and $s.Job -and $s.Job.State -in @('Completed', 'Failed', 'Stopped')) { Complete-Verificacao $s }

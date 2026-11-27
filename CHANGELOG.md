@@ -1,5 +1,31 @@
 # Changelog
 
+## v1.0.3 - 2026-11-27
+
+- Detecao automatica do pendrive mais cheio como origem (usa o que tem mais de 1GB usado)
+- Ao preparar, o kit mostra o pendrive detectado e pede Enter para confirmar (ou digite outra letra)
+- Caminho padrao do mestre na Area de Trabalho (`Desktop\PendriveMaster`)
+- `config.ini` gravado em UTF8 (evita corromper caminhos com acento)
+- Limite de erros de copia elevado de 100 para 1000
+- Porcentagem pode chegar a 100% (era travada em 99 durante a copia)
+- Removida exigencia de barramento USB em `Assert-DestinoSeguro`
+- Detecta pendrive desconectado no meio da gravacao/verificacao e marca como FALHOU
+- Opcao no Preparar: importar pasta mestre ja existente no computador
+- Criacao automatica da pasta mestre com mensagem de confirmacao
+
+## v1.0.2 - 2026-11-27
+
+- Caminho padrão do mestre movido para a Área de Trabalho (`Desktop\PendriveMaster`), fica visível ao cliente
+- `config.ini` gravado em UTF8 (evita corromper caminhos com acento)
+- Limite de erros de copia elevado de 100 para 1000
+- Porcentagem pode chegar a 100% (era travada em 99 durante a copia)
+- Removida exigencia de barramento USB em `Assert-DestinoSeguro` (aceita pendrives/hubs que relatam outro tipo)
+- Detecta pendrive desconectado no meio da gravacao/verificacao e marca como FALHOU
+- Nova opcao no Preparar: importar pasta mestre ja existente no computador (sem precisar copiar de pendrive)
+- Criação automática da pasta mestre com mensagem de confirmação
+
+## v1.0.1 - 2026-11-27
+
 ## v1.0.0 - 2026-11-27
 
 - Kit portátil em PowerShell para Windows (sem dependências externas).
