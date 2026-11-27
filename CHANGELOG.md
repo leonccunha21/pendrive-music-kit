@@ -1,7 +1,8 @@
 # Changelog
 
-## v1.0.3 - 2026-11-27
+## v1.0.4 - 2026-11-27
 
+- Opcao de verificacao na hora de gravar (Completa/Rapida/Nenhuma) antes de comecar
 - Detecao automatica do pendrive mais cheio como origem (usa o que tem mais de 1GB usado)
 - Ao preparar, o kit mostra o pendrive detectado e pede Enter para confirmar (ou digite outra letra)
 - Caminho padrao do mestre na Area de Trabalho (`Desktop\PendriveMaster`)
@@ -12,6 +13,8 @@
 - Detecta pendrive desconectado no meio da gravacao/verificacao e marca como FALHOU
 - Opcao no Preparar: importar pasta mestre ja existente no computador
 - Criacao automatica da pasta mestre com mensagem de confirmacao
+
+## v1.0.3 - 2026-11-27
 
 ## v1.0.2 - 2026-11-27
 

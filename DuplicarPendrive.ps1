@@ -905,6 +905,22 @@ function Invoke-Gravar {
     }
     Write-Host ''
 
+    # Pergunta sobre verificacao se nao veio da linha de comando
+    if (-not $Forcar -and -not $Simular) {
+        Write-Host ''
+        Write-Host '  Verificacao apos a gravacao?' -ForegroundColor Cyan
+        Write-Host '   1 - Completa (recomendada: confere SHA256 de cada arquivo, mais lenta)'
+        Write-Host '   2 - Rapida (confere apenas o tamanho)'
+        Write-Host '   3 - Nenhuma (mais rapida, menos segura)'
+        $opVer = (Read-Host ("   Opcao [atual: {0}]" -f $Verificar)).Trim()
+        if ($opVer -eq '1') { $Verificar = 'Completa' }
+        elseif ($opVer -eq '2') { $Verificar = 'Rapida' }
+        elseif ($opVer -eq '3') { $Verificar = 'Nenhuma' }
+        elseif (-not $opVer) { } # mantem o atual
+        else { Write-Item 'Opcao invalida, mantendo a configuracao atual.' 'Yellow' }
+        $script:Verificar = $Verificar
+    }
+
     if ($problemas.Count -gt 0) {
         foreach ($x in $problemas) { Write-Item ("SEM ESPACO - " + $x) 'Red' }
         throw 'Um ou mais pendrives nao tem espaco suficiente. Nada foi gravado.'
