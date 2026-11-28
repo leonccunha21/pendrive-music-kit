@@ -176,7 +176,7 @@ function Save-Config($cfg) {
         '# NomeVolume   = nome do pendrive ao formatar (ate 11 caracteres)',
         '# SistemaArquivos = FAT32 (padrao) ou exFAT (pendrive ja exFAT + OPL 1.2+; sem limite de 4GB)',
         '# SepararCD    = Sim/Nao - separa jogos de CD (pasta CD) de jogos de DVD (PastaDestino)',
-        '# PastaCD      = subpasta de CD dentro de PastaDestino (padrao CD)',
+        '# PastaCD      = pasta de CD na RAIZ do pendrive (padrao CD)',
         '# UsbExtreme   = Sim/Nao - grava arquivos USBExtreme (ul.*) na RAIZ do pendrive (padrao Nao: ignora)',
         '# SomenteISO   = Sim/Nao - copia apenas .iso/.zso (padrao Nao: copia tudo, exceto ul.* e >4GB no FAT32)'
     )
@@ -439,17 +439,27 @@ function New-Manifesto {
         ($_.FullName.Substring($Raiz.Length).TrimStart('\').Split('\')[0] -notin @('System Volume Information', '$RECYCLE.BIN'))
     })
     $lista = New-Object System.Collections.Generic.List[object]
+    $sumiram = New-Object System.Collections.Generic.List[string]
     $i = 0
     $total = $validos.Count
     foreach ($f in $validos) {
         $i++
         $rel = $f.FullName.Substring($Raiz.Length).TrimStart('\')
-        $lista.Add([pscustomobject]@{ Path = $rel; Length = $f.Length; Hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash })
+        try {
+            $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
+        } catch {
+            $sumiram.Add($rel)
+            continue
+        }
+        $lista.Add([pscustomobject]@{ Path = $rel; Length = $f.Length; Hash = $hash })
         if (-not $Silencioso -and ($i % 5 -eq 0 -or $i -eq $total)) {
             Write-Host ("`r  gerando manifesto {0,5}/{1} arquivos  " -f $i, $total) -NoNewline
         }
     }
     if (-not $Silencioso) { Write-Host '' }
+    if ($sumiram.Count -gt 0) {
+        throw ("{0} arquivo(s) mudaram ou desapareceram durante a preparacao (ex.: {1}). O manifesto NAO foi salvo. Feche programas que estejam copiando/movendo arquivos e rode Preparar de novo." -f $sumiram.Count, $sumiram[0])
+    }
     $lista | Export-Csv -LiteralPath $script:Manifest -NoTypeInformation -Encoding UTF8
     return $lista.Count
 }
@@ -687,6 +697,10 @@ $script:CopyEngine = {
     $i = 0
     foreach ($r in $rows) {
         $i++
+        if (-not (Test-Path -LiteralPath $raiz)) {
+            $erros.Add('destino desconectado: copia interrompida')
+            break
+        }
         $len = [int64]$r.Length
         if ($MaxFileSize -gt 0 -and $len -gt $MaxFileSize) {
             $erros.Add(("{0}: {1:N2} GB - maior que o limite de 4 GB do FAT32" -f $r.Path, ($len / 1GB)))
@@ -707,6 +721,7 @@ $script:CopyEngine = {
             $src = Join-Path $SourceRoot $origemRel
             try {
                 $pai = Split-Path -Parent $dst
+                if (-not $pai) { throw ("caminho de destino invalido: {0}" -f $dst) }
                 if (-not (Test-Path -LiteralPath $pai)) { New-Item -ItemType Directory -Path $pai -Force | Out-Null }
                 $fsIn = [IO.File]::Open($src, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
                 try {
@@ -1002,7 +1017,10 @@ function Invoke-Preparar {
     Write-Host '  NADA e copiado de pendrive; voce informa onde ela esta. O kit salva Master= e gera o manifesto.'
 
     # Pergunta PRIMEIRO onde e a pasta mestre.
-    $caminhoExistente = (Read-Host ("  Onde e a pasta mestre? (diretorio ja existente no PC) [Enter = {0}]" -f $Master)).Trim().Trim('"')
+    $caminhoExistente = ''
+    if (-not $Forcar) {
+        $caminhoExistente = (Read-Host ("  Onde e a pasta mestre? (diretorio ja existente no PC) [Enter = {0}]" -f $Master)).Trim().Trim('"')
+    }
     if (-not $caminhoExistente) { $caminhoExistente = $Master }
     if (-not $caminhoExistente) { throw 'Caminho nao informado.' }
     if (-not (Test-Path -LiteralPath $caminhoExistente -PathType Container)) { throw "Pasta mestre nao encontrada: $caminhoExistente" }
@@ -1010,13 +1028,13 @@ function Invoke-Preparar {
     $dst = (Resolve-Path -LiteralPath $caminhoExistente).Path.TrimEnd('\')
     $script:Master = $dst
     $Master = $script:Master
-    $script:Cfg['Master'] = $dst
-    Save-Config $script:Cfg
     Write-Host ''
     Write-Host ("  Usando como mestre (nada copiado): {0}" -f $dst) -ForegroundColor Green
 
     $arquivos = @(Get-ArquivosMestre $dst)
-    if ($arquivos.Count -eq 0) { throw "Nenhum arquivo encontrado em $dst" }
+    if ($arquivos.Count -eq 0) { throw "Nenhum arquivo encontrado em $dst (configuracao nao alterada)" }
+    $script:Cfg['Master'] = $dst
+    Save-Config $script:Cfg
     $total = 0L
     foreach ($f in $arquivos) { $total += $f.Length }
     Write-Host ("  {0} arquivo(s), {1}" -f $arquivos.Count, (Format-GB $total)) -ForegroundColor Gray
@@ -1768,14 +1786,14 @@ function Invoke-Configurar {
         if ($script:UsaFAT32 -eq $false) { Write-Item 'exFAT requer OPL 1.2+; sem limite de 4GB.' 'DarkGray' }
     }
 
-    $scd = (Read-Host ("  Separar jogos CD (subpasta {0}) vs DVD [Sim/Nao] (atual: {1})" -f $script:PastaCD, $script:Cfg['SepararCD'])).Trim().ToLowerInvariant()
+    $scd = (Read-Host ("  Separar jogos CD (pasta {0} na raiz) vs DVD [Sim/Nao] (atual: {1})" -f $script:PastaCD, $script:Cfg['SepararCD'])).Trim().ToLowerInvariant()
     if ($scd -in @('sim', 'nao', '1', '0', 'true', 'false', 's', 'n', 'yes', 'no')) {
         $script:SepararCD = ($scd -in @('sim', '1', 'true', 's', 'yes'))
         $script:Cfg['SepararCD'] = if ($script:SepararCD) { 'Sim' } else { 'Nao' }
     }
 
     if ($script:SepararCD) {
-        $pcd = (Read-Host ("  Subpasta CD dentro de {0} (atual: {1})" -f $script:PastaDestino, $script:PastaCD)).Trim()
+        $pcd = (Read-Host ("  Pasta de CD na raiz do pendrive (atual: {0})" -f $script:PastaCD)).Trim()
         if ($pcd) {
             try { $script:PastaCD = Normalize-PastaDestino $pcd; $script:Cfg['PastaCD'] = $script:PastaCD }
             catch { Write-Item $_.Exception.Message 'Yellow' }

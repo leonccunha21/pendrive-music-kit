@@ -12,7 +12,7 @@ COMO USAR (3 PASSOS)
    - O kit reutiliza a pasta mestre ja existente como esta.
 
 2) GRAVAR
-   - Conecte os pendrives/USB HDD (4 a 6 por vez).
+   - Conecte os pendrives/USB HDD (1 a 8 por vez; padrao 4 em paralelo).
    - Opcao 2. O kit exige FAT32 (padrao) ou exFAT e copia os jogos para a pasta DVD.
    - Escolha os pendrives (T = todos).
    - Acompanhe porcentagem, velocidade e tempo que falta.

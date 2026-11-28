@@ -1,5 +1,12 @@
 # Changelog
 
+## Kit PS2 - 2026-11-28
+
+- **Preparar**: `Master` so e salvo no `config.ini` depois de validar que a pasta tem arquivos (antes um caminho vazio/invalido era gravado e ficava valendo).
+- **Manifesto**: arquivo que desaparece ou esta em uso durante a geracao agora gera mensagem clara e **nao** salva manifesto parcial (antes abortava com erro cru de caminho). Rode Preparar de novo apos parar de mover arquivos.
+- **Gravacao**: se o pendrive cair durante a copia, o motor para na hora e registra "destino desconectado" (antes seguia tentando e gerava erros confusos nos arquivos seguintes).
+- **Docs/opcao 8**: `PastaCD` corrigido para "pasta de CD na RAIZ do pendrive" (nao era subpasta de `PastaDestino`) no `config.exemplo.ini`, no `config.ini` gerado e nos prompts.
+
 ## Kit PS2 - 2026-11-27
 
 - **Pasta mestre ja existente**: `Invoke-Gravar` nao assume `Desktop\PS2Master`; mestre nao encontrado -> pede localizacao da pasta JA EXISTENTE, salva `Master` no `config.ini`, recria manifesto, nao obriga copiar; `$script:Master`/`$Master` consistentes; erro claro se ainda nao existir.
