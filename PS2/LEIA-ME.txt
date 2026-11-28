@@ -6,13 +6,17 @@ COMO USAR (3 PASSOS)
 
 1) PREPARAR (so uma vez por colecao)
    - Coloque os jogos em uma pasta (ISO ou ZSO).
-   - Clique duas vezes em ABRIR-KIT-PS2.bat (ou o ABRIR-KIT.bat raiz).
-   - Opcao 1: copie dos pendrives/HD de origem para o SSD (mestre).
-   - Opcao 2: aponte para uma pasta ja existente no computador.
+   - Clique duas vezes em ABRIR-KIT-PS2.bat (na raiz do kit) ou em
+     PS2\ABRIR-KIT-PS2.bat. (A raiz ABRIR-KIT.bat e do kit de musica.)
+   - Opcao 1: aponte a LOCALIZACAO da pasta de jogos que ja existe no
+     computador (mestre). Por padrao NADA e copiado; o kit aponta para
+     a pasta e gera o manifesto. [Enter = usar a pasta mestre atual]
+     - sub-opcao: copie dos pendrives/HD de origem para o SSD (mestre).
+   - O kit reutiliza a pasta mestre ja existente como esta.
 
 2) GRAVAR
-   - Conecte os pendrives (4 a 6 por vez).
-   - Opcao 2. O kit exige FAT32 e copia os jogos para a pasta DVD.
+   - Conecte os pendrives/USB HDD (4 a 6 por vez).
+   - Opcao 2. O kit exige FAT32 (padrao) ou exFAT e copia os jogos para a pasta DVD.
    - Escolha os pendrives (T = todos).
    - Acompanhe porcentagem, velocidade e tempo que falta.
    - Quando aparecer OK, pode retirar (use Remover hardware com seguranca).
@@ -20,11 +24,14 @@ COMO USAR (3 PASSOS)
 3) VERIFICAR (recomendado)
    - Opcao 3: le cada pendrive e compara tamanho + SHA256 com o mestre.
 
+O MENU TEM: 1-9, C (checagem PS2/FAT32), A (ajuda), 0 (sair).
+
 O QUE O KIT FAZ
 
-  - Prepara a pasta de jogos no SSD (mestre) com manifesto SHA256.
+  - Usa a pasta de jogos (mestre) com manifesto SHA256; aponta para uma
+    pasta ja existente ou, opcionalmente, copia de origem para o SSD.
   - Grava os jogos em FAT32/MBR para a pasta DESTINO do pendrive.
-  - Cria a pasta dentro do pendrive automaticamente (padrao: DVD).
+  - Usa a pasta dentro do pendrive se ja existir; senao, cria (padrao: DVD).
   - Confere cada pendrive depois da gravacao.
   - Testa velocidade e integridade do pendrive (opcao 4).
   - Formata em FAT32/MBR (opcao 5, precisa Administrador).
@@ -35,7 +42,28 @@ PASTA DESTINO
   Para mudar, use a opcao 8 (Configurar kit) ou edite no config.ini:
       PastaDestino=DVD
 
-  O kit cria a pasta no pendrive durante a gravacao ou o formatar.
+  Se a pasta ja existir no pendrive, o kit IGNORA a criacao e usa a
+  existente; senao, cria a pasta durante a gravacao ou o formatar.
+
+SISTEMA DE ARQUIVOS (FAT32 / exFAT)
+
+  Padrao SistemaArquivos=FAT32. Para usar exFAT (sem limite de 4GB e com
+  jogos >4GB), pendrive ja em exFAT + OPL 1.2+; defina SistemaArquivos=exFAT
+  na opcao 8 ou no config.ini. O kit exige FAT32 ou exFAT no pendrive.
+
+SEPARAR CD / DVD
+
+  SepararCD=Nao (padrao). Se SepararCD=Sim, jogos de CD vao para uma
+  subpasta CD dentro de PastaDestino (PastaCD=CD) e jogos de DVD para
+  PastaDestino. Deteccao por pasta de origem CD/DVD, formato (ZSO/ISO9660/UDF); NAO substitui teste no OPL. Nao confundir com
+  pasta DVD: PastaDestino=DVD continua a base.
+
+USB HDD / SSD
+
+  Aceita pendrive (Removable) e USB HDD/SSD (Fixed USB); nunca disco de
+  sistema/boot nem unidade do sistema; limite de tamanho maior para USB
+  fixo. FAT32 no Windows so formata ate 32GB; para >32GB use guiformat
+  ou exFAT (OPL 1.2+).
 
 LIMITE DE 4 GB (IMPORTANTE)
 
@@ -45,13 +73,15 @@ LIMITE DE 4 GB (IMPORTANTE)
   Opcoes recomendadas para jogos >4 GB:
     - Converter para USBExtreme com OPLUtil/USBUtil.
       (arquivos ul.* devem ficar na RAIZ do pendrive).
-    - Usar exFAT (suportado pelo OPL 1.2 ou mais novo).
+    - Usar exFAT (suportado pelo OPL 1.2 ou mais novo); SistemaArquivos=exFAT no kit.
+  Com SistemaArquivos=exFAT o kit NAO aplica o limite de 4GB (pendrive exFAT + OPL 1.2+).
   Arquivos USBExtreme (ul.*) sao ignorados pela gravacao na pasta DVD.
 
 REQUISITOS
 
   - Windows 10 ou 11 (PowerShell 5.1 vem junto).
-  - SSD no PC para a copia mestre (tamanha igual aos jogos).
+  - Pasta mestre com os jogos; SSD no PC se for copiar para o SSD
+    (espaco igual aos jogos).
   - Pendrive em FAT32 para uso (o kit usa FAT32/MBR por padrao).
 
 DICAS
@@ -59,9 +89,9 @@ DICAS
   - Nao abra as pastas no Explorer durante a gravacao.
   - Use as portas USB traseiras ou hub com fonte.
   - Feche o Explorer antes de formatar ou gravar.
-  - O OPL prefere arquivos sem fragmentacao; copia sequential do kit.
+  - O OPL prefere arquivos sem fragmentacao; copia sequencial do kit.
 
 SE ALGO DER ERRADO
 
   - Veja a pasta logs\ e o relatorio mais recente (relatorio_*.txt).
-  - O DIAGNOSTICO.bat mostra versao, discos, antivirus e erros recentes.
+  - O DIAGNOSTICO-PS2.bat mostra versao, discos, antivirus e erros recentes.

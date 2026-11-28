@@ -11,22 +11,27 @@ Nao precisa instalar nada: usa o PowerShell que ja vem no Windows 10/11.
 ## Versao PS2 (jogos)
 
 Existe uma versao separada do kit para gravar jogos de PS2 (para usar com o
-Open PS2 Loader) em pendrive **FAT32**.
+Open PS2 Loader) em pendrive **FAT32** (padrao) ou **exFAT** (OPL 1.2+).
 
 - Arquivo principal: `PS2/DuplicarPendrivePS2.ps1` (menu proprio).
 - Abre em: `ABRIR-KIT-PS2.bat` (raiz) ou `PS2/ABRIR-KIT-PS2.bat`.
 
 Resumo do fluxo novo:
 
-1. **Preparar** a pasta de jogos (mestre no SSD).
+1. **Preparar**: aponte a **localizacao da pasta de jogos que ja existe**
+   (mestre; ISO/ZSO) - nada e copiado por padrao; o kit gera o manifesto
+   (opcional: copiar de origem para o SSD). 
 2. **Gravar** nos pendrives, que ficam formatados em FAT32/MBR.
 3. Os jogos sao copiados para a pasta **DVD** no pendrive (padrao; configurar
-   em `PastaDestino` no `config.ini`).
+   em `PastaDestino` no `config.ini`). Se `DVD` ja existir, usa a existente;
+   senao, cria. `SistemaArquivos=FAT32` (padrao) ou `exFAT`; `SepararCD=Sim`
+   separa jogos de CD (subpasta `CD`) de DVD. Aceita pendrive e **USB HDD/SSD**.
 4. **Verificar** depois da gravacao.
 
-Ponto importante: **FAT32 nao aceita arquivo acima de 4 GB**, e muitos jogos de
+Ponto importante: em **FAT32 nao ha arquivo acima de 4 GB**, e muitos jogos de
 PS2 passam desse limite. O kit detecta e avisa; para esses jogos use USBExtreme
-(OPLUtil/USBUtil, com os arquivos `ul.*` na raiz) ou exFAT (OPL 1.2+).
+(OPLUtil/USBUtil, com os arquivos `ul.*` na raiz), **exFAT** (OPL 1.2+ +
+`SistemaArquivos=exFAT`, sem limite de 4 GB).
 
 Guia completo: `PS2/LEIA-ME.txt`.
 

@@ -133,6 +133,9 @@ function Get-Config {
         Verificar    = 'Completa'
         Paralelo     = '4'
         NomeVolume   = 'PS2'
+        SistemaArquivos = 'FAT32'
+        SepararCD    = 'Nao'
+        PastaCD      = 'CD'
     }
     $chaves = @{
         'master'       = 'Master'
@@ -140,6 +143,9 @@ function Get-Config {
         'verificar'    = 'Verificar'
         'paralelo'     = 'Paralelo'
         'nomevolume'   = 'NomeVolume'
+        'sistemaarquivos' = 'SistemaArquivos'
+        'separarcd'    = 'SepararCD'
+        'pastacd'      = 'PastaCD'
     }
     if (Test-Path -LiteralPath $script:ConfigPath) {
         foreach ($linha in (Get-Content -LiteralPath $script:ConfigPath -ErrorAction SilentlyContinue)) {
@@ -164,7 +170,10 @@ function Save-Config($cfg) {
         '# PastaDestino = pasta criada no pendrive (padrao DVD)',
         '# Verificar    = Completa, Rapida ou Nenhuma',
         '# Paralelo     = quantos pendrives gravar ao mesmo tempo (1 a 8)',
-        '# NomeVolume   = nome do pendrive ao formatar (ate 11 caracteres)'
+        '# NomeVolume   = nome do pendrive ao formatar (ate 11 caracteres)',
+        '# SistemaArquivos = FAT32 (padrao) ou exFAT (pendrive ja exFAT + OPL 1.2+; sem limite de 4GB)',
+        '# SepararCD    = Sim/Nao - separa jogos de CD (pasta CD) de jogos de DVD (PastaDestino)',
+        '# PastaCD      = subpasta de CD dentro de PastaDestino (padrao CD)'
     )
     foreach ($k in @($cfg.Keys)) { $linhas += ("{0}={1}" -f $k, $cfg[$k]) }
     Set-Content -LiteralPath $script:ConfigPath -Value $linhas -Encoding UTF8
@@ -189,6 +198,15 @@ $script:NomeVolume = ($script:NomeVolume -replace '[^A-Za-z0-9 _-]', '').Trim()
 if (-not $script:NomeVolume) { $script:NomeVolume = 'PS2' }
 if ($script:NomeVolume.Length -gt 11) { $script:NomeVolume = $script:NomeVolume.Substring(0, 11).Trim() }
 
+$script:SistemaArquivos = if ((([string]$script:Cfg['SistemaArquivos']).Trim()) -match '(?i)^exfat$') { 'exFAT' } else { 'FAT32' }
+$script:UsaFAT32 = ($script:SistemaArquivos -eq 'FAT32')
+$script:MaxFileSize = if ($script:UsaFAT32) { $script:LimiteFAT32 } else { 0L }
+
+$script:SepararCD = ((([string]$script:Cfg['SepararCD']).Trim().ToLowerInvariant()) -in @('sim', '1', 'true', 's', 'yes', 'y'))
+$script:PastaCD = 'CD'
+try { $script:PastaCD = Normalize-PastaDestino ([string]$script:Cfg['PastaCD']) } catch { $script:PastaCD = 'CD' }
+if (-not $script:PastaCD) { $script:PastaCD = 'CD' }
+
 if ($Verificar -eq 'Auto') {
     switch (([string]$script:Cfg['Verificar']).ToLowerInvariant()) {
         'nenhuma' { $Verificar = 'Nenhuma' }
@@ -211,10 +229,14 @@ if (-not (Test-Path -LiteralPath $script:ConfigPath)) { Save-Config $script:Cfg 
 
 function Get-VolumesRemoviveis {
     $lista = @()
-    $vols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveType -eq 'Removable' -and $_.DriveLetter })
+    $vols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and ($_.DriveType -eq 'Removable' -or $_.DriveType -eq 'Fixed') })
     foreach ($v in ($vols | Sort-Object DriveLetter)) {
         $p = Get-Partition -DriveLetter $v.DriveLetter -ErrorAction SilentlyContinue
         $d = if ($p) { Get-Disk -Number $p.DiskNumber -ErrorAction SilentlyContinue } else { $null }
+        if ($v.DriveType -eq 'Fixed') {
+            if (-not $d -or [string]$d.BusType -ne 'USB') { continue }
+            if ($d.IsBoot -or $d.IsSystem) { continue }
+        }
         $lista += [pscustomobject]@{
             Letra    = [string]$v.DriveLetter
             Rotulo   = [string]$v.FileSystemLabel
@@ -353,13 +375,15 @@ function Assert-DestinoSeguro([string]$Letra) {
     if ($l -eq $env:SystemDrive.Substring(0, 1).ToUpper()) { throw "$l`: e a unidade do sistema." }
     $v = Get-Volume -DriveLetter $l -ErrorAction SilentlyContinue
     if (-not $v) { throw "Unidade $l`: nao encontrada." }
-    if ($v.DriveType -ne 'Removable') { throw "$l`: nao e removivel (nao parece pendrive)." }
+    if ($v.DriveType -notin @('Removable', 'Fixed')) { throw "$l`: nao e um pendrive/USB removivel." }
     $p = Get-Partition -DriveLetter $l -ErrorAction SilentlyContinue
     if (-not $p) { throw "$l`: sem particao." }
     $d = Get-Disk -Number $p.DiskNumber -ErrorAction SilentlyContinue
     if (-not $d) { throw "$l`: disco nao encontrado." }
     if ($d.IsBoot -or $d.IsSystem) { throw "$l`: disco de boot/sistema." }
-    if ($d.Size -gt 256GB) { throw "$l`: grande demais para pendrive." }
+    if ($v.DriveType -eq 'Fixed' -and [string]$d.BusType -ne 'USB') { throw "$l`: unidade fixa nao e USB (protegendo discos internos)." }
+    $maxSize = if ($v.DriveType -eq 'Fixed') { 8192GB } else { 256GB }
+    if ($d.Size -gt $maxSize) { throw "$l`: grande demais para o destino." }
     if ($Master -and $l -eq $Master.Substring(0, 1).ToUpper()) { throw "$l`: e a unidade do mestre." }
     return [pscustomobject]@{
         Letra = $l; Volume = $v; Disco = $d; Capacidade = [int64]$v.Size; Livre = [int64]$v.SizeRemaining
@@ -368,14 +392,31 @@ function Assert-DestinoSeguro([string]$Letra) {
 }
 
 function Assert-FAT32($info) {
-    if ([string]$info.FS -ne 'FAT32') {
-        throw ("{0}: o pendrive esta em {1}. Para PS2/OPL ele precisa ser FAT32. Use a opcao 5 (Formatar FAT32/MBR) ou FORMATAR-COMO-ADMIN-PS2.bat." -f $info.Letra, $info.FS)
+    $fs = [string]$info.FS
+    if ($script:UsaFAT32) {
+        if ($fs -ne 'FAT32') {
+            throw ("{0}: o pendrive esta em {1}. Com SistemaArquivos=FAT32 ele precisa ser FAT32. Use a opcao 5 (Formatar {2}) ou FORMATAR-COMO-ADMIN-PS2.bat, ou defina SistemaArquivos=exFAT (OPL 1.2+)." -f $info.Letra, $fs, $script:SistemaArquivos)
+        }
+    } else {
+        if ($fs -notin @('FAT32', 'exFAT')) {
+            throw ("{0}: o pendrive esta em {1}. Com SistemaArquivos=exFAT ele precisa ser exFAT (ou FAT32). OPL precisa ser 1.2+ para exFAT." -f $info.Letra, $fs)
+        }
     }
 }
 
 function Get-PastaDestinoPendrive([string]$Letra) {
     $l = $Letra.Trim().TrimEnd(':','\').ToUpper()
     return (Join-Path ($l + ':\') $script:PastaDestino)
+}
+
+function Ensure-PastaDestino([string]$Letra) {
+    $pasta = Get-PastaDestinoPendrive $Letra
+    if (Test-Path -LiteralPath $pasta -PathType Container) {
+        Write-Item ("Pasta {0} ja existe no pendrive - usando a existente (sem recriar)." -f $script:PastaDestino) 'DarkGray'
+        return $pasta
+    }
+    try { New-Item -ItemType Directory -Path $pasta -Force -ErrorAction Stop | Out-Null } catch { }
+    return $pasta
 }
 
 # ----------------------------------------------------------------------------
@@ -427,6 +468,39 @@ function Test-MestreConsistente {
     }
 }
 
+function DetectarTipoMidia([string]$Full, [string]$Rel) {
+    $nome = [IO.Path]::GetFileName($Rel)
+    $ext = [IO.Path]::GetExtension($nome).ToLowerInvariant()
+    foreach ($p in ($Rel -split '[\\/]')) {
+        if (-not $p) { continue }
+        if ($p -ieq 'CD') { return 'CD' }
+        if ($p -ieq 'DVD') { return 'DVD' }
+    }
+    if ($ext -eq '.zso') { return 'DVD' }
+    if ($ext -eq '.iso') {
+        try {
+            $fs = [IO.File]::Open($Full, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+            try {
+                $len = $fs.Length
+                $buf = New-Object byte[] 2048
+                $posUdf = [int64]256 * 2048
+                if ($posUdf + 2048 -le $len) {
+                    [void]$fs.Seek($posUdf, [IO.SeekOrigin]::Begin)
+                    $lido = $fs.Read($buf, 0, 2048)
+                    if ([Text.Encoding]::ASCII.GetString($buf, 0, $lido).Contains('NSR0')) { return 'DVD' }
+                }
+                $posIso = [int64]16 * 2048
+                if ($posIso + 2048 -le $len) {
+                    [void]$fs.Seek($posIso, [IO.SeekOrigin]::Begin)
+                    $lido = $fs.Read($buf, 0, 2048)
+                    if ([Text.Encoding]::ASCII.GetString($buf, 0, $lido).Contains('CD001')) { return 'CD' }
+                }
+            } finally { $fs.Dispose() }
+        } catch { }
+    }
+    return 'DVD'
+}
+
 function Get-MapaDestino {
     param([string]$ManifestPath = $script:Manifest)
     if (-not (Test-Path -LiteralPath $ManifestPath)) { throw "Manifesto nao encontrado: $ManifestPath" }
@@ -444,24 +518,32 @@ function Get-MapaDestino {
             $ignorados.Add([pscustomobject]@{ Path = $rel; Length = $len })
             continue
         }
-        if ($len -gt $script:LimiteFAT32) {
+        if ($script:UsaFAT32 -and $len -gt $script:LimiteFAT32) {
             $grandes.Add([pscustomobject]@{ Path = $rel; Length = $len })
             continue
         }
         $nome = Get-NomeDestinoSeguro $nomeOriginal
         $final = $nome
-        if ($usados.Contains($final)) {
+        $sub = ''
+        if ($script:SepararCD) {
+            $srcFull = Join-Path $Master $rel
+            $tipo = DetectarTipoMidia $srcFull $rel
+            if ($tipo -eq 'CD') { $sub = $script:PastaCD }
+        }
+        $chaveSub = if ($sub) { $sub } else { '' }
+        if ($usados.Contains($chaveSub + '|' + $final)) {
             $base = [IO.Path]::GetFileNameWithoutExtension($nome)
             $ext = [IO.Path]::GetExtension($nome)
             $n = 2
             do {
                 $final = ("{0} ({1}){2}" -f $base, $n, $ext)
                 $n++
-            } while ($usados.Contains($final))
+            } while ($usados.Contains($chaveSub + '|' + $final))
         }
-        [void]$usados.Add($final)
+        [void]$usados.Add($chaveSub + '|' + $final)
+        $relFinal = if ($sub) { Join-Path $sub $final } else { $final }
         $itens.Add([pscustomobject]@{
-            Path   = (Join-Path $script:PastaDestino $final)
+            Path   = (Join-Path $script:PastaDestino $relFinal)
             Origem = $rel
             Length = $len
             Hash   = [string]$r.Hash
@@ -783,7 +865,7 @@ function Start-Copia($s) {
         return
     }
     try {
-        $s.Job = Start-Job -ScriptBlock $script:CopyEngine -ArgumentList $script:ManifestAtivo, $Master, ($s.Letra + ':\'), $s.Prog, $s.Log, $s.Out, $true, $script:PastaDestino, $script:LimiteFAT32
+        $s.Job = Start-Job -ScriptBlock $script:CopyEngine -ArgumentList $script:ManifestAtivo, $Master, ($s.Letra + ':\'), $s.Prog, $s.Log, $s.Out, $true, $script:PastaDestino, $script:MaxFileSize
     } catch {
         $s.Fase = 'FALHOU'
         $s.Resultado = $_.Exception.Message
@@ -881,18 +963,22 @@ function Invoke-Preparar {
     Write-Secao 'PREPARAR PASTA DE JOGOS (mestre)'
 
     Write-Host ''
-    Write-Host '  Como voce quer obter a pasta de jogos?' -ForegroundColor Cyan
-    Write-Host '   1 - Copiar de um pendrive/HD de origem para o SSD (mestre)'
-    Write-Host '   2 - Usar uma pasta que ja existe no computador (sem copiar)'
-    $opPrep = (Read-Host '   Opcao [1]').Trim()
-    if (-not $opPrep) { $opPrep = '1' }
+    Write-Host '  A versao PS2 usa uma PASTA DE JOGOS que ja existe no computador (mestre).' -ForegroundColor Cyan
+    Write-Host '  Por padrao nada e copiado: o kit aponta para a pasta e gera o manifesto.'
+    Write-Host '   1 - Apontar pasta de jogos que ja existe (definir localizacao do mestre) [padrao]'
+    Write-Host '   2 - Copiar de um pendrive/HD de origem para o SSD (criar mestre copiando)'
+    if ($Origem) { $opPrep = '2' }
+    else {
+        $opPrep = (Read-Host '   Opcao [1]').Trim()
+        if (-not $opPrep) { $opPrep = '1' }
+    }
 
     $importarExistente = $false
-    if ($opPrep -eq '2') {
+    if ($opPrep -ne '2') {
         Write-Host ''
-        $caminhoExistente = Read-Host '   Caminho da pasta com os jogos (ex: D:\JogosPS2)'
+        $caminhoExistente = (Read-Host ("   Caminho da pasta com os jogos (ex: D:\JogosPS2) [Enter = {0}]" -f $Master)).Trim().Trim('"')
+        if (-not $caminhoExistente) { $caminhoExistente = $Master }
         if (-not $caminhoExistente) { throw 'Caminho nao informado.' }
-        $caminhoExistente = $caminhoExistente.Trim().Trim('"')
         if (-not (Test-Path -LiteralPath $caminhoExistente)) { throw "Pasta nao encontrada: $caminhoExistente" }
         $dst = (Resolve-Path -LiteralPath $caminhoExistente).Path.TrimEnd('\')
         if (-not (Test-Path -LiteralPath $dst -PathType Container)) { throw "Nao e uma pasta: $dst" }
@@ -1061,7 +1147,7 @@ function Invoke-Gravar {
     $grandes = @($mapa.Grandes)
     $ignorados = @($mapa.Ignorados)
 
-    if ($itens.Count -eq 0) { throw 'Nenhum jogo cabe em FAT32 (todos passam de 4 GB ou sao arquivos USBExtreme).' }
+    if ($itens.Count -eq 0) { throw ("Nenhum jogo cabe no {0} (todos passam de 4 GB em FAT32 ou sao arquivos USBExtreme)." -f $script:SistemaArquivos) }
     $qtd = $itens.Count
     $tamTotal = Get-TamanhoItens $itens
 
@@ -1103,6 +1189,7 @@ function Invoke-Gravar {
         try {
             $info = Assert-DestinoSeguro $l
             Assert-FAT32 $info
+            [void](Ensure-PastaDestino $l)
             $falt = Get-Faltante $l
             $plano += [pscustomobject]@{
                 Info      = $info
@@ -1419,7 +1506,7 @@ function Invoke-Testar {
 # ----------------------------------------------------------------------------
 
 function Invoke-Formatar {
-    Write-Secao 'FORMATAR PENDRIVES - FAT32 / MBR (PS2/OPL)'
+    Write-Secao ("FORMATAR PENDRIVES - {0} / MBR (PS2/OPL)" -f $script:SistemaArquivos)
 
     if (-not (Test-Admin)) { throw 'Abra como Administrador (use FORMATAR-COMO-ADMIN-PS2.bat).' }
     if ($Drives.Count -gt 0) { $letras = Normalizar-Letras $Drives } else { $letras = Select-Destinos '' }
@@ -1430,12 +1517,12 @@ function Invoke-Formatar {
             $info = Assert-DestinoSeguro $l
             Write-Host ''
             Write-Host ("  {0}: | disco {1} | {2} | {3} | FS atual: {4}" -f $info.Letra, $info.Disco.Number, $info.Disco.FriendlyName, (Format-GB $info.Capacidade), $info.Volume.FileSystem) -ForegroundColor Cyan
-            if ($Simular) { Write-Item '[simulado] Clear-Disk + Initialize-Disk MBR + FAT32 + pasta destino' 'Yellow'; continue }
+            if ($Simular) { Write-Item ("[simulado] Clear-Disk + Initialize-Disk MBR + {0} + pasta destino" -f $script:SistemaArquivos) 'Yellow'; continue }
             if (-not $Forcar -and (Read-Host '  Digite APAGAR para reformatar este pendrive') -ne 'APAGAR') { Write-Item 'pulado' 'DarkGray'; continue }
 
-            if ($info.Capacidade -gt 32GB) {
+            if ($script:UsaFAT32 -and $info.Capacidade -gt 32GB) {
                 Write-Item ("AVISO: {0}: tem {1}. O Windows nao formata FAT32 acima de 32 GB." -f $info.Letra, (Format-GB $info.Capacidade)) 'Yellow'
-                Write-Item 'Use o programa FAT32 Format (guiformat) e depois volte para gravar (opcao 2).' 'Yellow'
+                Write-Item 'Use o programa FAT32 Format (guiformat) e depois volte para gravar (opcao 2), ou SistemaArquivos=exFAT.' 'Yellow'
                 if (-not $Forcar -and (Read-Host '  Tentar mesmo assim? (S/N)') -notmatch '^[SsYy]') { continue }
             }
 
@@ -1445,20 +1532,21 @@ function Invoke-Formatar {
                 Initialize-Disk -Number $info.Disco.Number -PartitionStyle MBR -Confirm:$false -ErrorAction Stop
             }
             $part = New-Partition -DiskNumber $info.Disco.Number -UseMaximumSize -DriveLetter ([char]$info.Letra) -ErrorAction Stop
-            Format-Volume -Partition $part -FileSystem FAT32 -NewFileSystemLabel $script:NomeVolume -Confirm:$false -ErrorAction Stop | Out-Null
+            Format-Volume -Partition $part -FileSystem $script:SistemaArquivos -NewFileSystemLabel $script:NomeVolume -Confirm:$false -ErrorAction Stop | Out-Null
             Start-Sleep -Seconds 2
             $v2 = Get-Volume -DriveLetter $info.Letra -ErrorAction SilentlyContinue
             $pasta = Get-PastaDestinoPendrive $info.Letra
             $criou = $false
             for ($i = 0; $i -lt 15; $i++) {
                 try {
+                    if (Test-Path -LiteralPath $pasta -PathType Container) { $criou = $true; break }
                     New-Item -ItemType Directory -Path $pasta -Force -ErrorAction Stop | Out-Null
                     $criou = $true
                     break
                 } catch { Start-Sleep -Seconds 1 }
             }
             if ($criou) {
-                Write-Item ("OK: {0}: formatado {1} / MBR. Pasta {2} criada." -f $info.Letra, $(if ($v2) { $v2.FileSystem } else { 'FAT32' }), $script:PastaDestino) 'Green'
+                Write-Item ("OK: {0}: formatado {1} / MBR. Pasta {2} criada." -f $info.Letra, $(if ($v2) { $v2.FileSystem } else { $script:SistemaArquivos }), $script:PastaDestino) 'Green'
             } else {
                 Write-Item ("OK: {0}: formatado, mas nao consegui criar a pasta {1}. Crie manualmente." -f $info.Letra, $script:PastaDestino) 'Yellow'
             }
@@ -1512,7 +1600,7 @@ function Invoke-Checagem {
         if (-not $exts.ContainsKey($ext)) { $exts[$ext] = 0 }
         $exts[$ext]++
 
-        if ($len -gt $script:LimiteFAT32) { $grandes.Add([pscustomobject]@{ Path = $rel; Length = $len }) }
+        if ($script:UsaFAT32 -and $len -gt $script:LimiteFAT32) { $grandes.Add([pscustomobject]@{ Path = $rel; Length = $len }) }
         if ($nome -match '^ul\.') { $ul.Add($rel) }
         elseif ($ext -notin @('.iso', '.zso')) { $naoJogo.Add($rel) }
 
@@ -1720,12 +1808,12 @@ function Invoke-Configurar {
         } catch { Write-Item $_.Exception.Message 'Yellow' }
     }
 
-    $v = Read-Host ("  Verificacao [Completa/Rapida/Nenhuma] (atual: {0})" -f $script:Cfg['Verificar'])
-    if ($v -in @('Completa', 'Rapida', 'Nenhuma')) { $script:Cfg['Verificar'] = $v; $Verificar = $v }
+    $v = (Read-Host ("  Verificacao [Completa/Rapida/Nenhuma] (atual: {0})" -f $script:Cfg['Verificar'])).Trim()
+    if ($v -in @('Completa', 'Rapida', 'Nenhuma')) { $script:Cfg['Verificar'] = $v; $script:Verificar = $v }
 
     $p = Read-Host ("  Pendrives em paralelo (1 a 8, atual: {0})" -f $script:Cfg['Paralelo'])
     $n = 0
-    if ([int]::TryParse($p, [ref]$n) -and $n -ge 1 -and $n -le 8) { $script:Cfg['Paralelo'] = [string]$n; $Paralelo = $n }
+    if ([int]::TryParse($p, [ref]$n) -and $n -ge 1 -and $n -le 8) { $script:Cfg['Paralelo'] = [string]$n; $script:Paralelo = $n }
 
     $nv = Read-Host ("  Nome do volume ao formatar (atual: {0}, Enter para manter)" -f $script:NomeVolume)
     if ($nv) {
@@ -1733,6 +1821,21 @@ function Invoke-Configurar {
         if (-not $nv) { Write-Item 'Nome invalido - ignorado.' 'Yellow' }
         elseif ($nv.Length -gt 11) { Write-Item 'Nome muito longo (maximo 11 caracteres) - ignorado.' 'Yellow' }
         else { $script:NomeVolume = $nv; $script:Cfg['NomeVolume'] = $nv }
+    }
+
+    $sf = (Read-Host ("  Sistema de arquivos [FAT32/exFAT] (atual: {0})" -f $script:SistemaArquivos)).Trim()
+    if ($sf -match '(?i)^(FAT32|exFAT)$') {
+        $script:SistemaArquivos = if ($sf -match '(?i)^exfat$') { 'exFAT' } else { 'FAT32' }
+        $script:UsaFAT32 = ($script:SistemaArquivos -eq 'FAT32')
+        $script:MaxFileSize = if ($script:UsaFAT32) { $script:LimiteFAT32 } else { 0L }
+        $script:Cfg['SistemaArquivos'] = $script:SistemaArquivos
+        if ($script:UsaFAT32 -eq $false) { Write-Item 'exFAT requer OPL 1.2+; sem limite de 4GB.' 'DarkGray' }
+    }
+
+    $scd = (Read-Host ("  Separar jogos CD (subpasta {0}) vs DVD [Sim/Nao] (atual: {1})" -f $script:PastaCD, $script:Cfg['SepararCD'])).Trim().ToLowerInvariant()
+    if ($scd -in @('sim', 'nao', '1', '0', 'true', 'false', 's', 'n', 'yes', 'no')) {
+        $script:SepararCD = ($scd -in @('sim', '1', 'true', 's', 'yes'))
+        $script:Cfg['SepararCD'] = if ($script:SepararCD) { 'Sim' } else { 'Nao' }
     }
 
     Save-Config $script:Cfg
@@ -1758,6 +1861,7 @@ function Invoke-Diagnostico {
         Write-Item 'Manifesto   : nao existe'
     }
     Write-Item ("Paralelo    : {0}   Verificacao: {1}" -f $Paralelo, $Verificar)
+    Write-Item ("SistemaArquivos: {0}   SepararCD: {1}   PastaCD: {2}" -f $script:SistemaArquivos, $(if ($script:SepararCD) { 'Sim' } else { 'Nao' }), $script:PastaCD)
 
     Write-Host ''
     Write-Host '  Discos USB:' -ForegroundColor Cyan
@@ -1794,14 +1898,18 @@ function Show-Ajuda {
     Write-Secao 'AJUDA - KIT DE JOGOS PS2 (OPL)'
     Write-Host @'
   PASSO 1 - PREPARAR (so uma vez por colecao)
-     Conecte o pendrive/HD com os jogos e escolha a opcao 1.
-     O kit copia tudo para o SSD (pasta mestre) e cria o manifesto.
-     Se os jogos ja estao numa pasta do computador, use a opcao 2
-     (nao copia de novo, so aponta o mestre para essa pasta).
+     Na opcao 1, aponte a LOCALIZACAO da pasta de jogos que ja existe
+     no computador (mestre). O kit NAO copia nada e cria o manifesto.
+     Se preferir, ha a sub-opcao de copiar de um pendrive/HD de origem
+     para o SSD criando o mestre.
+     A pasta de jogos ja existente e reutilizada como esta.
 
   PASSO 2 - GRAVAR
      Conecte os pendrives e escolha a opcao 2.
-     O kit exige FAT32, cria a pasta DVD e copia os jogos para ela.
+     O kit exige FAT32 (padrao) ou exFAT (SistemaArquivos=exFAT + OPL 1.2+);
+     usa a pasta DVD se ja existir ou a cria, e copia os jogos para ela.
+     SepararCD=Sim coloca jogos de CD numa subpasta CD dentro de DVD.
+     Aceita pendrive FAT32 e USB HDD/SSD (Fixed USB); MBR.
      Mostra porcentagem, velocidade e tempo que falta. Ao terminar,
      apita e oferece ejetar os pendrives OK.
 
@@ -1861,6 +1969,7 @@ function Show-Menu {
         Write-Host ("   Mestre   : {0}" -f $Master) -ForegroundColor Gray
         Write-Host ("              {0}" -f (Get-ResumoMestre)) -ForegroundColor DarkGray
         Write-Host ("   Destino  : {0}\ (pasta no pendrive)" -f $script:PastaDestino) -ForegroundColor Gray
+        Write-Host ("   FS       : {0}   CD/DVD separados: {1}" -f $script:SistemaArquivos, $(if ($script:SepararCD) { 'Sim' } else { 'Nao' })) -ForegroundColor Gray
         $pend = @(Get-VolumesRemoviveis)
         $txtPend = if ($pend.Count -eq 0) { 'nenhum' } else { (($pend | ForEach-Object { $_.Letra + ':' }) -join ', ') }
         Write-Host ("   Pendrives: {0}" -f $txtPend) -ForegroundColor Gray
