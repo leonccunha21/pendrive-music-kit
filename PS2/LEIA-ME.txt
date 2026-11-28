@@ -8,10 +8,7 @@ COMO USAR (3 PASSOS)
    - Coloque os jogos em uma pasta (ISO ou ZSO).
    - Clique duas vezes em ABRIR-KIT-PS2.bat (na raiz do kit) ou em
      PS2\ABRIR-KIT-PS2.bat. (A raiz ABRIR-KIT.bat e do kit de musica.)
-   - Opcao 1: aponte a LOCALIZACAO da pasta de jogos que ja existe no
-     computador (mestre). Por padrao NADA e copiado; o kit aponta para
-     a pasta e gera o manifesto. [Enter = usar a pasta mestre atual]
-     - sub-opcao: copie dos pendrives/HD de origem para o SSD (mestre).
+   - Opcao 1: PERGUNTA PRIMEIRO onde e a pasta; voce DIGITA a LOCALIZACAO de um DIRETORIO JA EXISTENTE no PC (mestre; ISO/ZSO). NADA e copiado de pendrive; salva Master=; gera manifesto. [Enter=atual]
    - O kit reutiliza a pasta mestre ja existente como esta.
 
 2) GRAVAR
@@ -28,8 +25,7 @@ O MENU TEM: 1-9, C (checagem PS2/FAT32), A (ajuda), 0 (sair).
 
 O QUE O KIT FAZ
 
-  - Usa a pasta de jogos (mestre) com manifesto SHA256; aponta para uma
-    pasta ja existente ou, opcionalmente, copia de origem para o SSD.
+  - Usa um DIRETORIO JA EXISTENTE no PC como pasta mestre; usuario informa onde ela esta; NADA e copiado de pendrive; salva Master=; manifesto SHA256.
   - Grava os jogos em FAT32/MBR para a pasta DESTINO do pendrive.
   - Usa a pasta dentro do pendrive se ja existir; senao, cria (padrao: DVD).
   - Confere cada pendrive depois da gravacao.
@@ -81,8 +77,7 @@ LIMITE DE 4 GB (IMPORTANTE)
 REQUISITOS
 
   - Windows 10 ou 11 (PowerShell 5.1 vem junto).
-  - Pasta mestre com os jogos; SSD no PC se for copiar para o SSD
-    (espaco igual aos jogos).
+  - Pasta mestre (diretorio ja existente no PC) com os jogos; espaco nao precisa duplicar (nada copiado).
   - Pendrive em FAT32 para uso (o kit usa FAT32/MBR por padrao).
 
 DICAS

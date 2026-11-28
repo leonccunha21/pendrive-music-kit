@@ -19,7 +19,6 @@
   Uso normal: clique duas vezes em ABRIR-KIT-PS2.bat e use o menu.
 
   Uso avancado (linha de comando):
-    .\DuplicarPendrivePS2.ps1 -Modo Preparar -Origem E:\
     .\DuplicarPendrivePS2.ps1 -Modo Preparar -Master D:\JogosPS2
     .\DuplicarPendrivePS2.ps1 -Modo Gravar -Drives F,G,H -Paralelo 3 -Verificar Completa
     .\DuplicarPendrivePS2.ps1 -Modo Gravar -PastaDestino DVD
@@ -999,144 +998,28 @@ function Invoke-Preparar {
     Write-Secao 'PREPARAR PASTA DE JOGOS (mestre)'
 
     Write-Host ''
-    Write-Host '  A versao PS2 usa uma PASTA DE JOGOS que ja existe no computador (mestre).' -ForegroundColor Cyan
-    Write-Host '  Por padrao nada e copiado: o kit aponta para a pasta e gera o manifesto.'
-    Write-Host '   1 - Apontar pasta de jogos que ja existe (definir localizacao do mestre) [padrao]'
-    Write-Host '   2 - Copiar de um pendrive/HD de origem para o SSD (criar mestre copiando)'
-    if ($Origem) { $opPrep = '2' }
-    else {
-        $opPrep = (Read-Host '   Opcao [1]').Trim()
-        if (-not $opPrep) { $opPrep = '1' }
-    }
+    Write-Host '  A pasta mestre e um DIRETORIO JA EXISTENTE no computador (jogos ISO ou ZSO).' -ForegroundColor Cyan
+    Write-Host '  NADA e copiado de pendrive; voce informa onde ela esta. O kit salva Master= e gera o manifesto.'
 
-    $importarExistente = $false
-    if ($opPrep -ne '2') {
-        Write-Host ''
-        $caminhoExistente = (Read-Host ("   Caminho da pasta com os jogos (ex: D:\JogosPS2) [Enter = {0}]" -f $Master)).Trim().Trim('"')
-        if (-not $caminhoExistente) { $caminhoExistente = $Master }
-        if (-not $caminhoExistente) { throw 'Caminho nao informado.' }
-        if (-not (Test-Path -LiteralPath $caminhoExistente)) { throw "Pasta nao encontrada: $caminhoExistente" }
-        $dst = (Resolve-Path -LiteralPath $caminhoExistente).Path.TrimEnd('\')
-        if (-not (Test-Path -LiteralPath $dst -PathType Container)) { throw "Nao e uma pasta: $dst" }
-        $script:Master = $dst
-        $script:Cfg['Master'] = $dst
-        Save-Config $script:Cfg
-        Write-Host ''
-        Write-Host ("  Usando como mestre: {0}" -f $dst) -ForegroundColor Green
-        $importarExistente = $true
-    } else {
-        if (-not $Origem) {
-            $origemAuto = Detectar-OrigemCheia
-            if ($origemAuto) {
-                Write-Host ''
-                Write-Host ("  Pendrive detectado automaticamente como origem: {0}:  ({1:N1} GB usados)" -f $origemAuto.Letra, (($origemAuto.Bytes - $origemAuto.Livre) / 1GB)) -ForegroundColor Green
-                Write-Host '  Pressione Enter para confirmar ou digite outra letra para mudar:' -NoNewline
-                $respOrigem = (Read-Host).Trim()
-                if (-not $respOrigem) { $src = ($origemAuto.Letra + ':\') }
-                else { $src = Select-Origem $respOrigem }
-            } else {
-                Write-Host ''
-                Write-Item 'Nenhum pendrive com dados detectado automaticamente.' 'Yellow'
-                $src = Select-Origem $Origem
-            }
-        } else {
-            $src = Select-Origem $Origem
-        }
-        $srcRaiz = $src.TrimEnd('\')
-        $dst = $Master
-        if ($srcRaiz -eq $dst) { throw 'Origem e destino sao a mesma pasta.' }
-        if ($dst.StartsWith($srcRaiz + '\')) { throw 'A pasta mestre nao pode ficar dentro da origem.' }
-        if (-not (Test-Path -LiteralPath $dst)) {
-            New-Item -ItemType Directory -Path $dst -Force | Out-Null
-            Write-Host ("  Pasta mestre criada automaticamente: {0}" -f $dst) -ForegroundColor Green
-        }
-        $dst = (Resolve-Path -LiteralPath $dst).Path.TrimEnd('\')
-    }
+    # Pergunta PRIMEIRO onde e a pasta mestre.
+    $caminhoExistente = (Read-Host ("  Onde e a pasta mestre? (diretorio ja existente no PC) [Enter = {0}]" -f $Master)).Trim().Trim('"')
+    if (-not $caminhoExistente) { $caminhoExistente = $Master }
+    if (-not $caminhoExistente) { throw 'Caminho nao informado.' }
+    if (-not (Test-Path -LiteralPath $caminhoExistente -PathType Container)) { throw "Pasta mestre nao encontrada: $caminhoExistente" }
 
-    if ($importarExistente) {
-        $arquivos = @(Get-ArquivosMestre $dst)
-        if ($arquivos.Count -eq 0) { throw "Nenhum arquivo encontrado em $dst" }
-        $total = 0L
-        foreach ($f in $arquivos) { $total += $f.Length }
-        Write-Host ("  {0} arquivo(s), {1}" -f $arquivos.Count, (Format-GB $total)) -ForegroundColor Gray
-    } else {
-        $arquivos = @(Get-ArquivosMestre $src)
-        if ($arquivos.Count -eq 0) { throw "Nenhum arquivo encontrado em $src" }
-        $lista = New-Object System.Collections.Generic.List[object]
-        $total = 0L
-        foreach ($f in $arquivos) {
-            $rel = $f.FullName.Substring($src.Length).TrimStart('\')
-            $lista.Add([pscustomobject]@{ Path = $rel; Length = $f.Length })
-            $total += $f.Length
-        }
-        $lista | Export-Csv -LiteralPath $script:ListaOrigem -NoTypeInformation -Encoding UTF8
-        Write-Host ("  Origem : {0}  ({1} arquivos, {2})" -f $srcRaiz, $lista.Count, (Format-GB $total))
+    $dst = (Resolve-Path -LiteralPath $caminhoExistente).Path.TrimEnd('\')
+    $script:Master = $dst
+    $Master = $script:Master
+    $script:Cfg['Master'] = $dst
+    Save-Config $script:Cfg
+    Write-Host ''
+    Write-Host ("  Usando como mestre (nada copiado): {0}" -f $dst) -ForegroundColor Green
 
-        if ($dst -match '^[A-Za-z]:') {
-            $letraDst = $dst.Substring(0, 1)
-            $volDst = Get-Volume -DriveLetter $letraDst -ErrorAction SilentlyContinue
-            if (-not $volDst) { throw "Unidade $letraDst`: do mestre nao encontrada." }
-            if ($volDst.SizeRemaining -lt ($total * 1.02)) {
-                throw ("Espaco insuficiente em {0}: (livre {1}, precisa {2})." -f $dst, (Format-GB $volDst.SizeRemaining), (Format-GB $total))
-            }
-            Write-Host ("  Mestre : {0}  (livre {1})" -f $dst, (Format-GB $volDst.SizeRemaining))
-        }
-        if ($Master -ne [string]$script:Cfg['Master']) {
-            $script:Cfg['Master'] = $Master
-            Save-Config $script:Cfg
-        }
-
-        if ($Simular) {
-            Write-Item ("[simulado] copiar {0} -> {1} ({2} arquivos, {3})" -f $srcRaiz, $dst, $lista.Count, (Format-GB $total)) 'Yellow'
-            return
-        }
-
-        Write-Host ''
-        Write-Host '  Como copiar para o mestre?' -ForegroundColor Cyan
-        Write-Host '   1 - Adicionar (mantem os jogos que ja estao no mestre) [padrao]'
-        Write-Host '   2 - Espelhar (mestre fica igual a origem; apaga o que nao esta na origem)'
-        $opModo = (Read-Host '   Opcao [1]').Trim()
-        $espelhar = ($opModo -eq '2')
-
-        $prog = Join-Path $script:LogDir 'preparar.progress'
-        $log = Join-Path $script:LogDir ("preparar_{0:yyyyMMdd_HHmmss}.log" -f (Get-Date))
-        $out = Join-Path $script:LogDir 'preparar.json'
-        Remove-Item -LiteralPath $prog, $out -Force -ErrorAction SilentlyContinue
-
-        $job = Start-Job -ScriptBlock $script:CopyEngine -ArgumentList $script:ListaOrigem, $src, $dst, $prog, $log, $out, $espelhar, '', 0
-        $baseBytes = $null
-        $baseTempo = Get-Date
-        while ($job.State -in @('NotStarted', 'Running')) {
-            $p = $null
-            if (Test-Path -LiteralPath $prog) {
-                $campos = (Get-Content -LiteralPath $prog -ErrorAction SilentlyContinue) -split '\|'
-                if ($campos.Count -ge 4) { $p = [pscustomobject]@{ Bytes = [int64]$campos[2]; Total = [int64]$campos[3] } }
-            }
-            if ($p -and $p.Total -gt 0) {
-                $agora = Get-Date
-                if ($null -eq $baseBytes) { $baseBytes = $p.Bytes; $baseTempo = $agora }
-                $dt = ($agora - $baseTempo).TotalSeconds
-                $vel = 0.0
-                if ($dt -ge 3) { $vel = (($p.Bytes - $baseBytes) / 1MB) / $dt }
-                $pct = [math]::Round(($p.Bytes / $p.Total) * 100, 0)
-                $falta = if ($vel -gt 0.1) { Format-Tempo ((($p.Total - $p.Bytes) / 1MB) / $vel) } else { '--' }
-                Write-Host ("`r  copiando {0,3}%  {1} / {2}  {3,5:N1} MB/s  faltam {4}   " -f $pct, (Format-GB $p.Bytes), (Format-GB $p.Total), $vel, $falta) -NoNewline
-                try { $host.UI.RawUI.WindowTitle = "[${pct}%] Preparando mestre PS2" } catch { }
-            }
-            Start-Sleep -Milliseconds 1500
-        }
-        $job | Wait-Job | Out-Null
-        $r = @(Receive-Job -Job $job -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['Erros'] }) | Select-Object -Last 1
-        Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
-        Write-Host ''
-
-        if (-not $r) { throw "Falha ao copiar para o mestre. Veja $log" }
-        Write-Host ("  Copiados: {0}   Ja existentes: {1}   Removidos: {2}   Erros: {3}" -f $r.Copiados, $r.Pulados, $r.Apagados, $r.Erros)
-        if ([int]$r.Erros -gt 0) {
-            foreach ($e in @($r.Itens | Select-Object -First 10)) { Write-Item ("ERRO " + $e) 'Red' }
-            throw "A copia do mestre teve $($r.Erros) erro(s). Veja $log e rode de novo (o que ja foi copiado e aproveitado)."
-        }
-    }
+    $arquivos = @(Get-ArquivosMestre $dst)
+    if ($arquivos.Count -eq 0) { throw "Nenhum arquivo encontrado em $dst" }
+    $total = 0L
+    foreach ($f in $arquivos) { $total += $f.Length }
+    Write-Host ("  {0} arquivo(s), {1}" -f $arquivos.Count, (Format-GB $total)) -ForegroundColor Gray
 
     Write-Host '  Gerando manifesto SHA256...'
     try { $host.UI.RawUI.WindowTitle = 'Preparando mestre PS2 - gerando manifesto...' } catch { }
@@ -1971,11 +1854,10 @@ function Show-Ajuda {
     Write-Secao 'AJUDA - KIT DE JOGOS PS2 (OPL)'
     Write-Host @'
   PASSO 1 - PREPARAR (so uma vez por colecao)
-     Na opcao 1, aponte a LOCALIZACAO da pasta de jogos que ja existe
-     no computador (mestre). O kit NAO copia nada e cria o manifesto.
-     Se preferir, ha a sub-opcao de copiar de um pendrive/HD de origem
-     para o SSD criando o mestre.
-     A pasta de jogos ja existente e reutilizada como esta.
+     Na opcao 1, PERGUNTA PRIMEIRO onde e a pasta: voce digita a
+     LOCALIZACAO de um DIRETORIO JA EXISTENTE no computador (mestre;
+     jogos ISO/ZSO). NADA e copiado de pendrive; o kit salva Master=,
+     reutiliza a pasta como esta e cria o manifesto. [Enter=atual]
 
   PASSO 2 - GRAVAR
      Conecte os pendrives e escolha a opcao 2.
