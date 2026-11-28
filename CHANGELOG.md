@@ -10,12 +10,12 @@
 - **USB HDD/SSD**: destino aceita `Removable` + `Fixed USB` (nunca disco de sistema/boot; `BusType USB`; limite de tamanho maior para fixo). Listagem inclui USB fixo. FAT32 removivel segue padrao.
 - **exFAT**: `SistemaArquivos=FAT32` (padrao) ou `exFAT` (OPL 1.2+); exige pendrive FAT32 ou exFAT; formata em `Format-Volume`; **sem limite de 4 GB** quando exFAT; opcao 8/config. (4 GB continua valendo no FAT32.)
 - **SepararCD**: `SepararCD=Sim` separa jogos de CD (pasta `PastaCD` (padrao `CD`) na raiz) de DVD; `DetectarTipoMidia` (pasta origem CD/DVD, ZSO, ISO9660 `CD001`, UDF `NSR0`, padrao DVD). Opcao 8/config. Default `Nao`.
-- **Preparar** (mestre): pasta ja existente e padrao; aponta localizacao; nada copiado por padrao; gera manifesto; copiar origem->SSD virou sub-opcao. **Destino** `DVD` (ou `PastaDestino`): verifica se ja existe; se sim, ignora criacao e usa a existente.
+- **Preparar** (mestre): pasta ja existente e padrao; aponta localizacao; nada copiado por padrao; gera manifesto; NAO copiado de pendrive; diretorio ja existente no PC; pergunta primeiro onde e a pasta. **Destino** `DVD` (ou `PastaDestino`): verifica se ja existe; se sim, ignora criacao e usa a existente.
 - Correcao `.bat` `PS2\PS2`, `$script:Verificar`/`$script:Paralelo`, analyzer limpo, docs sincronizados.
 - Correcao: `.bat` internos do PS2 (`DIAGNOSTICO-PS2`, `FORMATAR-COMO-ADMIN-PS2`, `TESTAR-PENDRIVE-PS2`) apontavam para `PS2\PS2\...`; corrigido para `%~dp0DuplicarPendrivePS2.ps1`.
 - Correcao: opcao 8 (Configurar) - Verificacao e Pendrives em paralelo agora aplicam na sessao atual (`$script:Verificar` / `$script:Paralelo`) e ficam salvos no `config.ini`.
 - Versao separada do kit para gravar jogos de PS2 (para OPL) em pendrive FAT32 (padrao) ou exFAT.
-- Preparacao: pasta de jogos (mestre) com manifesto SHA256; **pasta ja existente e padrao; aponta a localizacao (nada copiado por padrao); nao e igual ao kit de musica**; copiar de origem para o SSD vira sub-opcao.
+- Preparacao: pasta de jogos (mestre) com manifesto SHA256; **pasta ja existente e padrao; aponta a localizacao (nada copiado por padrao); nao e igual ao kit de musica**; NAO copiado de pendrive; pergunta primeiro onde e a pasta.
 - Gravacao: **pasta destino no pendrive (padrao DVD) verificada - se ja existe, ignora criacao e usa a existente; senao, cria; idem no formatar**; FAT32 (padrao) ou exFAT; copia os jogos para ela.
 - Limite de 4 GB: em FAT32 jogos maiores nao cabem; o kit avisa, ignora e sugere USBExtreme/exFAT; **com exFAT nao aplica o limite de 4 GB**.
 - Arquivos USBExtreme (ul.*) ignorados na gravacao na pasta DVD.

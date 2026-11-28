@@ -20,7 +20,7 @@ Resumo do fluxo novo:
 
 1. **Preparar**: aponte a **localizacao da pasta de jogos que ja existe**
    (mestre; ISO/ZSO) - nada e copiado por padrao; o kit gera o manifesto
-   (opcional: copiar de origem para o SSD). 
+   (nada copiado de pendrive; pasta ja existente no PC). 
 2. **Gravar** nos pendrives, que ficam formatados em FAT32/MBR.
 3. Os jogos sao copiados para a pasta **DVD** no pendrive (padrao; configurar
    em `PastaDestino` no `config.ini`). Se `DVD` ja existir, usa a existente;
