@@ -563,9 +563,9 @@ function Get-MapaDestino {
             } while ($usados.Contains($chaveSub + '|' + $final))
         }
         [void]$usados.Add($chaveSub + '|' + $final)
-        $relFinal = if ($sub) { Join-Path $sub $final } else { $final }
+        $caminhoFinal = if ($sub) { Join-Path $sub $final } else { Join-Path $script:PastaDestino $final }
         $itens.Add([pscustomobject]@{
-            Path   = (Join-Path $script:PastaDestino $relFinal)
+            Path   = $caminhoFinal
             Origem = $rel
             Length = $len
             Hash   = [string]$r.Hash
@@ -606,6 +606,12 @@ function Get-Faltante([string]$Letra) {
     if ($script:UsbExtreme -and (Test-Path -LiteralPath $raiz)) {
         foreach ($f in @(Get-ChildItem -LiteralPath $raiz -Filter 'ul.*' -File -Force -ErrorAction SilentlyContinue)) {
             $mapa[$f.Name] = [int64]$f.Length
+        }
+    }
+    if ($script:SepararCD -and (Test-Path -LiteralPath (Join-Path $raiz $script:PastaCD))) {
+        $pastaCD = Join-Path $raiz $script:PastaCD
+        foreach ($f in @(Get-ChildItem -LiteralPath $pastaCD -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+            $mapa[$f.FullName.Substring($raiz.Length)] = [int64]$f.Length
         }
     }
     $n = 0
@@ -652,9 +658,12 @@ $script:CopyEngine = {
     if ($Mirror) {
         $esperados = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($r in $rows) { [void]$esperados.Add([string]$r.Path) }
-        $varredura = $raiz
-        if ($MirrorScope) { $varredura = Join-Path $raiz $MirrorScope }
-        if (Test-Path -LiteralPath $varredura) {
+        $scopes = @($MirrorScope | Where-Object { $_ })
+        if ($scopes.Count -eq 0) { $scopes = @('') }
+        foreach ($scope in $scopes) {
+            $varredura = $raiz
+            if ($scope) { $varredura = Join-Path $raiz $scope }
+            if (-not (Test-Path -LiteralPath $varredura)) { continue }
             foreach ($f in @(Get-ChildItem -LiteralPath $varredura -Recurse -File -Force -ErrorAction SilentlyContinue)) {
                 $rel = $f.FullName.Substring($raiz.Length)
                 if ($arqExcl -contains $f.Name) { continue }
@@ -892,7 +901,7 @@ function Start-Copia($s) {
         return
     }
     try {
-        $s.Job = Start-Job -ScriptBlock $script:CopyEngine -ArgumentList $script:ManifestAtivo, $Master, ($s.Letra + ':\'), $s.Prog, $s.Log, $s.Out, $true, $script:PastaDestino, $script:MaxFileSize
+        $s.Job = Start-Job -ScriptBlock $script:CopyEngine -ArgumentList $script:ManifestAtivo, $Master, ($s.Letra + ':\'), $s.Prog, $s.Log, $s.Out, $true, @($script:PastaDestino, $(if ($script:SepararCD) { $script:PastaCD } else { '' })) , $script:MaxFileSize
     } catch {
         $s.Fase = 'FALHOU'
         $s.Resultado = $_.Exception.Message
@@ -1969,7 +1978,7 @@ function Show-Ajuda {
      Conecte os pendrives e escolha a opcao 2.
      O kit exige FAT32 (padrao) ou exFAT (SistemaArquivos=exFAT + OPL 1.2+);
      usa a pasta DVD se ja existir ou a cria, e copia os jogos para ela.
-     SepararCD=Sim coloca jogos de CD numa subpasta CD dentro de DVD.
+     SepararCD=Sim coloca jogos de CD numa pasta CD na raiz.
      Aceita pendrive FAT32 e USB HDD/SSD (Fixed USB); MBR.
      Mostra porcentagem, velocidade e tempo que falta. Ao terminar,
      apita e oferece ejetar os pendrives OK.

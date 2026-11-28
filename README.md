@@ -1,4 +1,4 @@
-﻿# Kit para duplicar pendrives de musica
+# Kit para duplicar pendrives de musica
 
 [![CI](https://github.com/leonccunha21/pendrive-music-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/leonccunha21/pendrive-music-kit/actions/workflows/ci.yml)
 

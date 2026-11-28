@@ -54,7 +54,7 @@ SISTEMA DE ARQUIVOS (FAT32 / exFAT)
 SEPARAR CD / DVD
 
   SepararCD=Nao (padrao). Se SepararCD=Sim, jogos de CD vao para uma
-  subpasta CD dentro de PastaDestino (PastaCD=CD, editavel na opcao 8) e jogos de DVD para
+  pasta CD na raiz (PastaCD=CD, editavel na opcao 8); DVD fica em PastaDestino e jogos de DVD para
   PastaDestino. Deteccao por pasta de origem CD/DVD, formato (ZSO/ISO9660/UDF); NAO substitui teste no OPL. Nao confundir com
   pasta DVD: PastaDestino=DVD continua a base.
 
