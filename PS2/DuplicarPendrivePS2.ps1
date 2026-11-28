@@ -136,6 +136,8 @@ function Get-Config {
         SistemaArquivos = 'FAT32'
         SepararCD    = 'Nao'
         PastaCD      = 'CD'
+        UsbExtreme   = 'Nao'
+        SomenteISO   = 'Nao'
     }
     $chaves = @{
         'master'       = 'Master'
@@ -146,6 +148,8 @@ function Get-Config {
         'sistemaarquivos' = 'SistemaArquivos'
         'separarcd'    = 'SepararCD'
         'pastacd'      = 'PastaCD'
+        'usbextreme'   = 'UsbExtreme'
+        'somenteiso'   = 'SomenteISO'
     }
     if (Test-Path -LiteralPath $script:ConfigPath) {
         foreach ($linha in (Get-Content -LiteralPath $script:ConfigPath -ErrorAction SilentlyContinue)) {
@@ -173,7 +177,9 @@ function Save-Config($cfg) {
         '# NomeVolume   = nome do pendrive ao formatar (ate 11 caracteres)',
         '# SistemaArquivos = FAT32 (padrao) ou exFAT (pendrive ja exFAT + OPL 1.2+; sem limite de 4GB)',
         '# SepararCD    = Sim/Nao - separa jogos de CD (pasta CD) de jogos de DVD (PastaDestino)',
-        '# PastaCD      = subpasta de CD dentro de PastaDestino (padrao CD)'
+        '# PastaCD      = subpasta de CD dentro de PastaDestino (padrao CD)',
+        '# UsbExtreme   = Sim/Nao - grava arquivos USBExtreme (ul.*) na RAIZ do pendrive (padrao Nao: ignora)',
+        '# SomenteISO   = Sim/Nao - copia apenas .iso/.zso (padrao Nao: copia tudo, exceto ul.* e >4GB no FAT32)'
     )
     foreach ($k in @($cfg.Keys)) { $linhas += ("{0}={1}" -f $k, $cfg[$k]) }
     Set-Content -LiteralPath $script:ConfigPath -Value $linhas -Encoding UTF8
@@ -206,6 +212,9 @@ $script:SepararCD = ((([string]$script:Cfg['SepararCD']).Trim().ToLowerInvariant
 $script:PastaCD = 'CD'
 try { $script:PastaCD = Normalize-PastaDestino ([string]$script:Cfg['PastaCD']) } catch { $script:PastaCD = 'CD' }
 if (-not $script:PastaCD) { $script:PastaCD = 'CD' }
+
+$script:UsbExtreme = ((([string]$script:Cfg['UsbExtreme']).Trim().ToLowerInvariant()) -in @('sim', '1', 'true', 's', 'yes', 'y'))
+$script:SomenteISO = ((([string]$script:Cfg['SomenteISO']).Trim().ToLowerInvariant()) -in @('sim', '1', 'true', 's', 'yes', 'y'))
 
 if ($Verificar -eq 'Auto') {
     switch (([string]$script:Cfg['Verificar']).ToLowerInvariant()) {
@@ -515,8 +524,21 @@ function Get-MapaDestino {
         $rel = [string]$r.Path
         $nomeOriginal = [IO.Path]::GetFileName($rel)
         if ($nomeOriginal -match '^ul\.') {
+            if ($script:UsbExtreme) {
+                $nomeUl = Get-NomeDestinoSeguro $nomeOriginal
+                $keyUl = 'ul|' + $nomeUl
+                if (-not $usados.Contains($keyUl)) {
+                    [void]$usados.Add($keyUl)
+                    $itens.Add([pscustomobject]@{ Path = $nomeUl; Origem = $rel; Length = $len; Hash = [string]$r.Hash })
+                }
+                continue
+            }
             $ignorados.Add([pscustomobject]@{ Path = $rel; Length = $len })
             continue
+        }
+        if ($script:SomenteISO) {
+            $ext = [IO.Path]::GetExtension($nomeOriginal).ToLowerInvariant()
+            if ($ext -notin @('.iso', '.zso')) { continue }
         }
         if ($script:UsaFAT32 -and $len -gt $script:LimiteFAT32) {
             $grandes.Add([pscustomobject]@{ Path = $rel; Length = $len })
@@ -579,6 +601,11 @@ function Get-Faltante([string]$Letra) {
     if (Test-Path -LiteralPath $pasta) {
         foreach ($f in @(Get-ChildItem -LiteralPath $pasta -Recurse -File -Force -ErrorAction SilentlyContinue)) {
             $mapa[$f.FullName.Substring($raiz.Length)] = [int64]$f.Length
+        }
+    }
+    if ($script:UsbExtreme -and (Test-Path -LiteralPath $raiz)) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $raiz -Filter 'ul.*' -File -Force -ErrorAction SilentlyContinue)) {
+            $mapa[$f.Name] = [int64]$f.Length
         }
     }
     $n = 0
@@ -1130,12 +1157,26 @@ function Invoke-Preparar {
 function Invoke-Gravar {
     Write-Secao 'GRAVAR JOGOS PS2 NOS PENDRIVES'
 
-    if (-not (Test-Path -LiteralPath $Master)) {
+    if (-not (Test-Path -LiteralPath $Master -PathType Container)) {
         Write-Item ("Mestre nao encontrado em {0}." -f $Master) 'Yellow'
-        if (-not $Forcar -and (Read-Host '  Preparar o mestre agora? (S/N)') -match '^[SsYy]') {
+        Write-Item 'A versao PS2 usa uma PASTA DE JOGOS QUE JA EXISTE; defina a LOCALIZACAO do mestre (nao precisa copiar).' 'DarkGray'
+        $respLoc = ''
+        if (-not $Forcar) {
+            $respLoc = (Read-Host '  Caminho da pasta mestre JA EXISTENTE (Enter = Preparar opcao 1; N = cancelar)').Trim().Trim('"')
+        }
+        if ($respLoc -and (Test-Path -LiteralPath $respLoc -PathType Container)) {
+            $script:Master = (Resolve-Path -LiteralPath $respLoc).Path.TrimEnd('\')
+            $Master = $script:Master
+            $script:Cfg['Master'] = $script:Master
+            Save-Config $script:Cfg
+            Write-Item ("Mestre definido: {0}" -f $script:Master) 'Green'
+            if (Test-Path -LiteralPath $script:Manifest) { Remove-Item -LiteralPath $script:Manifest -Force -ErrorAction SilentlyContinue }
+        } elseif (-not $Forcar -and (-not $respLoc -or $respLoc -match '^[SsYy]')) {
             Invoke-Preparar
-        } else { throw 'Mestre nao existe. Use a opcao 1 (Preparar) primeiro.' }
+            $Master = $script:Master
+        } else { throw 'Mestre nao existe. Defina a localizacao da pasta mestre (opcao 1 / opcao 8) primeiro.' }
     }
+    if (-not (Test-Path -LiteralPath $Master -PathType Container)) { throw "Mestre nao existe: $Master" }
     if (-not (Test-Path -LiteralPath $script:Manifest)) {
         Write-Item 'Manifesto nao encontrado. Vou recriar a partir do mestre (pode demorar).' 'Yellow'
         [void](New-Manifesto -Raiz $Master)
@@ -1836,6 +1877,26 @@ function Invoke-Configurar {
     if ($scd -in @('sim', 'nao', '1', '0', 'true', 'false', 's', 'n', 'yes', 'no')) {
         $script:SepararCD = ($scd -in @('sim', '1', 'true', 's', 'yes'))
         $script:Cfg['SepararCD'] = if ($script:SepararCD) { 'Sim' } else { 'Nao' }
+    }
+
+    if ($script:SepararCD) {
+        $pcd = (Read-Host ("  Subpasta CD dentro de {0} (atual: {1})" -f $script:PastaDestino, $script:PastaCD)).Trim()
+        if ($pcd) {
+            try { $script:PastaCD = Normalize-PastaDestino $pcd; $script:Cfg['PastaCD'] = $script:PastaCD }
+            catch { Write-Item $_.Exception.Message 'Yellow' }
+        }
+    }
+
+    $ue = (Read-Host ("  Gravar arquivos USBExtreme (ul.*) na RAIZ do pendrive [Sim/Nao] (atual: {0})" -f $script:Cfg['UsbExtreme'])).Trim().ToLowerInvariant()
+    if ($ue -in @('sim', 'nao', '1', '0', 'true', 'false', 's', 'n', 'yes', 'no')) {
+        $script:UsbExtreme = ($ue -in @('sim', '1', 'true', 's', 'yes'))
+        $script:Cfg['UsbExtreme'] = if ($script:UsbExtreme) { 'Sim' } else { 'Nao' }
+    }
+
+    $so = (Read-Host ("  Copiar apenas .iso/.zso [Sim/Nao] (atual: {0})" -f $script:Cfg['SomenteISO'])).Trim().ToLowerInvariant()
+    if ($so -in @('sim', 'nao', '1', '0', 'true', 'false', 's', 'n', 'yes', 'no')) {
+        $script:SomenteISO = ($so -in @('sim', '1', 'true', 's', 'yes'))
+        $script:Cfg['SomenteISO'] = if ($script:SomenteISO) { 'Sim' } else { 'Nao' }
     }
 
     Save-Config $script:Cfg
