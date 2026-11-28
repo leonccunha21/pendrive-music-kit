@@ -54,7 +54,7 @@ SISTEMA DE ARQUIVOS (FAT32 / exFAT)
 SEPARAR CD / DVD
 
   SepararCD=Nao (padrao). Se SepararCD=Sim, jogos de CD vao para uma
-  subpasta CD dentro de PastaDestino (PastaCD=CD) e jogos de DVD para
+  subpasta CD dentro de PastaDestino (PastaCD=CD, editavel na opcao 8) e jogos de DVD para
   PastaDestino. Deteccao por pasta de origem CD/DVD, formato (ZSO/ISO9660/UDF); NAO substitui teste no OPL. Nao confundir com
   pasta DVD: PastaDestino=DVD continua a base.
 
@@ -75,7 +75,8 @@ LIMITE DE 4 GB (IMPORTANTE)
       (arquivos ul.* devem ficar na RAIZ do pendrive).
     - Usar exFAT (suportado pelo OPL 1.2 ou mais novo); SistemaArquivos=exFAT no kit.
   Com SistemaArquivos=exFAT o kit NAO aplica o limite de 4GB (pendrive exFAT + OPL 1.2+).
-  Arquivos USBExtreme (ul.*) sao ignorados pela gravacao na pasta DVD.
+  Arquivos USBExtreme (ul.*) sao ignorados pela gravacao na pasta DVD (padrao).
+  Com UsbExtreme=Sim, arquivos ul.* sao gravados na RAIZ do pendrive.
 
 REQUISITOS
 
@@ -95,3 +96,8 @@ SE ALGO DER ERRADO
 
   - Veja a pasta logs\ e o relatorio mais recente (relatorio_*.txt).
   - O DIAGNOSTICO-PS2.bat mostra versao, discos, antivirus e erros recentes.
+
+SOMENTE ISO/ZSO
+
+  SomenteISO=Nao (padrao: copia tudo, exceto ul.* e >4GB no FAT32);
+  SomenteISO=Sim copia apenas .iso/.zso. Opcao 8/config.

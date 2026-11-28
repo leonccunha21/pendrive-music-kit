@@ -2,6 +2,11 @@
 
 ## Kit PS2 - 2026-11-27
 
+- **Pasta mestre ja existente**: `Invoke-Gravar` nao assume `Desktop\PS2Master`; mestre nao encontrado -> pede localizacao da pasta JA EXISTENTE, salva `Master` no `config.ini`, recria manifesto, nao obriga copiar; `$script:Master`/`$Master` consistentes; erro claro se ainda nao existir.
+- **USBExtreme**: `UsbExtreme=Sim` grava `ul.*` na RAIZ (padrao `Nao` ignora); opcao 8/config; mirror nao toca `ul.*`.
+- **SomenteISO**: `SomenteISO=Sim` copia so `.iso`/`.zso` (padrao `Nao`); opcao 8/config.
+- **PastaCD** editavel na opcao 8.
+
 - **USB HDD/SSD**: destino aceita `Removable` + `Fixed USB` (nunca disco de sistema/boot; `BusType USB`; limite de tamanho maior para fixo). Listagem inclui USB fixo. FAT32 removivel segue padrao.
 - **exFAT**: `SistemaArquivos=FAT32` (padrao) ou `exFAT` (OPL 1.2+); exige pendrive FAT32 ou exFAT; formata em `Format-Volume`; **sem limite de 4 GB** quando exFAT; opcao 8/config. (4 GB continua valendo no FAT32.)
 - **SepararCD**: `SepararCD=Sim` separa jogos de CD (subpasta `PastaCD`, padrao `CD`, dentro de `PastaDestino`) de DVD; `DetectarTipoMidia` (pasta origem CD/DVD, ZSO, ISO9660 `CD001`, UDF `NSR0`, padrao DVD). Opcao 8/config. Default `Nao`.
