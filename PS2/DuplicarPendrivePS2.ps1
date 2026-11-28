@@ -1843,7 +1843,10 @@ function Invoke-Configurar {
         if ($r.Length -lt 3) { Write-Item 'Caminho muito curto - ignorado.' 'Yellow' }
         elseif (-not (Get-Volume -DriveLetter $r.Substring(0, 1) -ErrorAction SilentlyContinue)) { Write-Item 'Unidade nao existe - ignorado.' 'Yellow' }
         else {
-            $script:Master = $r.TrimEnd('\')
+            $rResolved = $r.TrimEnd('\')
+            if (Test-Path -LiteralPath $r) { $rResolved = (Resolve-Path -LiteralPath $r).Path.TrimEnd('\') }
+            $script:Master = $rResolved
+            $Master = $script:Master
             $script:Cfg['Master'] = $script:Master
         }
     }
