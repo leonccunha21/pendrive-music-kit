@@ -80,6 +80,7 @@ LIMITE DE 4 GB (IMPORTANTE)
       (arquivos ul.* devem ficar na RAIZ do pendrive).
     - OU usar o conversor incluso, EXPERIMENTAL (formato lido no codigo do OPL):
         .\PS2\ConverterUSBExtreme.ps1 -InputDir <pasta mestre> -OutputDir <saida>
+        (ou clique duas vezes em PS2\CONVERTER-USBEXTREME-PS2.bat)
       Gera ul.cfg + ul.* (CRC32 USBA_crc32 + SYSTEM.CNF startup; partes <4GB; so .iso, nao .zso).
       Aponte o kit para a pasta de saida e use UsbExtreme=Sim; arquivos ul.* vao na RAIZ.
       NAO validado num PS2/OPL real: teste UM jogo antes de gravar tudo. Se o seu OPL
