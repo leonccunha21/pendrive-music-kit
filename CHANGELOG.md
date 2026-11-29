@@ -1,5 +1,16 @@
 # Changelog
 
+## Kit PS2 - 2026-11-29 (v1.2.0 - protecao para corrida longa)
+
+- **Retry automatico**: arquivo que falhar por erro transitorio do USB e repetido ate 3x com pausa; arquivo parcial e apagado antes de retentar.
+- **Pre-alocacao**: destino recebe `SetLength` com o tamanho final (menos fragmentacao, falha cedo se faltar espaco); se a origem mudar no meio, erro claro.
+- **Log incremental (checkpoint)**: `logs\*.ok.csv` grava cada arquivo (copiado/pulado/erro) com flush; sobrevive a queda de energia. Rode Gravar de novo para retomar.
+- **Evitar suspensao**: durante gravacao/verificacao o kit chama `SetThreadExecutionState` para impedir o Windows de suspender/hibernar (restaura no final).
+- **Retomada por tamanho + data**: pula arquivo existente com mesmo tamanho e data (tolerancia 2-3 s do FAT32), sem reler conteudo.
+- **Aceleracao antivirus**: opcao na Configurar para adicionar mestre + kit como exclusao do Windows Defender (precisa Admin; reversivel).
+- **Verificacao `Amostra`**: nova opcao (`Verificar=Amostra`); confere tamanho de todos e SHA256 em 1 a cada 10 arquivos. `Completa` e `Rapida` continuam.
+- **Testes**: `PS2/tests/PS2.Tests.ps1` (Pester) no CI; sintaxe, `Get-NomeDestinoSeguro`, `Get-MapaDestino`, motor de copia, retomada, checkpoint, verificacoes. **v1.2.0.**
+
 ## Kit PS2 - 2026-11-29
 
 - **Um pendrive por vez**: `Paralelo=1` agora e o padrao (toda a banda USB para um pendrive so). Se quiser gravar varios juntos, aumente na opcao 8 ou no `config.ini`.

@@ -46,3 +46,16 @@ jobs:
             throw "PSScriptAnalyzer encontrou problemas."
           }
           Write-Host "PSScriptAnalyzer OK"
+
+      - name: Install Pester
+        shell: pwsh
+        run: |
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module Pester -Scope CurrentUser -Force -SkipPublisherCheck -MinimumVersion 5.0
+
+      - name: Pester
+        shell: pwsh
+        run: |
+          $results = Invoke-Pester -Path ./PS2/tests -Output Detailed -PassThru
+          if ($results.FailedCount -gt 0) { throw "Pester encontrou $($results.FailedCount) teste(s) falhando." }
+          Write-Host "Pester OK"

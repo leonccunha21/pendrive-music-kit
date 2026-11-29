@@ -21,6 +21,7 @@ COMO USAR (3 PASSOS)
 3) VERIFICAR (opcional)
    - Opcao 3: confere o tamanho dos arquivos no pendrive.
    - Com Verificar=Completa tambem compara SHA256 (bem mais lento).
+   - Verificar=Amostra compara SHA256 em 1 a cada 10 arquivos (e tamanho de todos).
    - Padrao: Nenhuma (nao rele os jogos depois de gravar).
 
 O MENU TEM: 1-9, C (checagem PS2/FAT32), A (ajuda), 0 (sair).
@@ -31,6 +32,12 @@ O QUE O KIT FAZ
   - Grava os jogos em FAT32/MBR para a pasta DESTINO do pendrive.
   - Usa a pasta dentro do pendrive se ja existir; senao, cria (padrao: DVD).
   - Copia os jogos como o Windows (buffer grande, sequencial) e por padrao NAO rele tudo depois (mais rapido).
+  - Repete automaticamente 3 vezes um arquivo que falhe por erro transitorio do USB.
+  - Pre-aloca o tamanho final no pendrive (menos fragmentacao; falha cedo se faltar espaco).
+  - Grava um log incremental (logs\*.ok.csv) arquivo por arquivo; sobrevive a queda de energia. Rode Gravar de novo para retomar.
+  - Impede o Windows de suspender o PC durante a copia/verificacao longa.
+  - Pula arquivos ja existentes com mesmo tamanho e data (retomada), sem reler o conteudo.
+  - Opcao 8 (Configurar) tem "Adicionar mestre e kit as exclusoes do Windows Defender" (precisa Admin).
   - Testa velocidade e integridade do pendrive (opcao 4).
   - Formata em FAT32/MBR (opcao 5, precisa Administrador).
 

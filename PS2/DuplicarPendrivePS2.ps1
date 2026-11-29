@@ -61,9 +61,37 @@ $script:ListaOrigem = Join-Path $script:Root 'lista_origem.csv'
 $script:ManifestAtivo = ''
 $script:TamanhoAtivo = 0L
 $script:Falhas = 0
-$script:Version = '1.1.0'
+$script:Version = '1.2.0'
 $script:LimiteFAT32 = 4294967295L
 if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
+
+# ----------------------------------------------------------------------------
+#  Evitar suspensao do Windows durante copia/verificacao longa
+# ----------------------------------------------------------------------------
+
+$script:SleepHelper = $null
+
+function Enable-SemSuspensao {
+    # Impede o Windows de suspender/hibernar durante uma operacao longa.
+    if ($script:SleepHelper) { return }
+    try {
+        if (-not ('PendriveKit.Sleep' -as [type])) {
+            Add-Type -Namespace PendriveKit -Name Sleep -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+public static extern uint SetThreadExecutionState(uint esFlags);
+'@
+        }
+        $script:SleepHelper = [PendriveKit.Sleep]
+        # ES_CONTINUOUS (0x80000000) | ES_SYSTEM_REQUIRED (0x00000001)
+        [void]$script:SleepHelper::SetThreadExecutionState(0x80000001)
+    } catch { }
+}
+
+function Disable-SemSuspensao {
+    if (-not $script:SleepHelper) { return }
+    try { [void]$script:SleepHelper::SetThreadExecutionState(0x80000000) } catch { }  # ES_CONTINUOUS
+    $script:SleepHelper = $null
+}
 
 # ----------------------------------------------------------------------------
 #  Texto, formatacao e nomes
@@ -171,7 +199,7 @@ function Save-Config($cfg) {
         '# Configuracao do kit PS2. Pode editar com o Bloco de Notas.',
         '# Master       = pasta no SSD onde ficam os jogos (mestre)',
         '# PastaDestino = pasta criada no pendrive (padrao DVD)',
-        '# Verificar    = Nenhuma (padrao), Rapida ou Completa',
+        '# Verificar    = Nenhuma (padrao), Rapida, Amostra ou Completa',
         '# Paralelo     = pendrives ao mesmo tempo (padrao 1 = um por vez)',
         '# NomeVolume   = nome do pendrive ao formatar (ate 11 caracteres)',
         '# SistemaArquivos = FAT32 (padrao) ou exFAT (pendrive ja exFAT + OPL 1.2+; sem limite de 4GB)',
@@ -219,6 +247,7 @@ if ($Verificar -eq 'Auto') {
     switch (([string]$script:Cfg['Verificar']).ToLowerInvariant()) {
         'nenhuma' { $Verificar = 'Nenhuma' }
         'rapida' { $Verificar = 'Rapida' }
+        'amostra' { $Verificar = 'Amostra' }
         'completa' { $Verificar = 'Completa' }
         default { $Verificar = 'Nenhuma' }
     }
@@ -672,12 +701,24 @@ $script:CopyEngine = {
     $cron = [Diagnostics.Stopwatch]::StartNew()
 
     $hashWriter = $null
-    if ($HashMode -and $HashPath) {
+    $modoHash = [string]$HashMode
+    if ($HashMode -is [bool]) { if ($HashMode) { $modoHash = 'Completa' } else { $modoHash = '' } }
+    if ($modoHash -and $HashPath) {
         try { $hashWriter = New-Object IO.StreamWriter($HashPath, $false) } catch { $hashWriter = $null }
     }
 
+    # Log incremental (checkpoint): sobrevive a queda de energia/crash; uma linha por arquivo, com flush.
+    $ck = $null
+    try {
+        $ckPath = [IO.Path]::ChangeExtension($LogPath, '.ok.csv')
+        $ck = New-Object IO.StreamWriter($ckPath, $false)
+        $ck.AutoFlush = $true
+        $ck.WriteLine('Hora|Status|Path|Length')
+    } catch { $ck = $null }
+
     Set-Prog 0
     $ultimoPai = ''
+    $tentativasMax = 3
     foreach ($r in $rows) {
         if (-not (Test-Path -LiteralPath $raiz)) {
             $erros.Add('destino desconectado: copia interrompida')
@@ -692,63 +733,95 @@ $script:CopyEngine = {
         $origemRel = [string]$r.Path
         if ($r.PSObject.Properties['Origem'] -and $r.Origem) { $origemRel = [string]$r.Origem }
         $dst = Join-Path $raiz ([string]$r.Path)
+        $src = Join-Path $SourceRoot $origemRel
+
+        # Pula arquivo ja existente com mesmo tamanho E mesma data (tolerancia 2-3 s do FAT32); nao rele conteudo.
         $ok = $false
         $fi = New-Object IO.FileInfo($dst)
-        if ($fi.Exists -and $fi.Length -eq $len) { $ok = $true }
+        if ($fi.Exists -and $fi.Length -eq $len) {
+            $ok = $true
+            try {
+                $srcInfo = New-Object IO.FileInfo($src)
+                if ($srcInfo.Exists) {
+                    $dif = [math]::Abs(($fi.LastWriteTimeUtc - $srcInfo.LastWriteTimeUtc).TotalSeconds)
+                    if ($dif -gt 3) { $ok = $false }
+                }
+            } catch { }
+        }
         if ($ok) {
             $pulados++
             $feito += $len
-            if ($hashWriter) {
+            if ($ck) { try { $ck.WriteLine(("{0}|pulado|{1}|{2}" -f (Get-Date).ToString('s'), $r.Path, $len)) } catch { } }
+            if ($hashWriter -and $modoHash -eq 'Completa') {
                 try {
-                    $src = Join-Path $SourceRoot $origemRel
                     $h = (Get-FileHash -LiteralPath $src -Algorithm SHA256 -ErrorAction Stop).Hash
                     $hashWriter.WriteLine(("{0}|{1}|{2}" -f $r.Path, $len, $h))
                 } catch { }
             }
         } else {
-            $src = Join-Path $SourceRoot $origemRel
-            $sha = $null
-            try {
-                $pai = [IO.Path]::GetDirectoryName($dst)
-                if ($pai -and $pai -ne $ultimoPai) {
-                    if (-not [IO.Directory]::Exists($pai)) { [void][IO.Directory]::CreateDirectory($pai) }
-                    $ultimoPai = $pai
-                }
-                if ($hashWriter) { $sha = [Security.Cryptography.SHA256]::Create() }
-                $fsIn = New-Object IO.FileStream($src, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 1MB, [IO.FileOptions]::SequentialScan)
+            $ultimoErro = $null
+            for ($tent = 1; $tent -le $tentativasMax; $tent++) {
+                $sha = $null
                 try {
-                    $fsOut = New-Object IO.FileStream($dst, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None, 1MB)
+                    $pai = [IO.Path]::GetDirectoryName($dst)
+                    if ($pai -and $pai -ne $ultimoPai) {
+                        if (-not [IO.Directory]::Exists($pai)) { [void][IO.Directory]::CreateDirectory($pai) }
+                        $ultimoPai = $pai
+                    }
+                    if ($hashWriter) { $sha = [Security.Cryptography.SHA256]::Create() }
+                    $fsIn = New-Object IO.FileStream($src, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 1MB, [IO.FileOptions]::SequentialScan)
                     try {
-                        $lido = 0L
-                        while (($n = $fsIn.Read($buf, 0, $buf.Length)) -gt 0) {
-                            $fsOut.Write($buf, 0, $n)
-                            if ($sha) { [void]$sha.TransformBlock($buf, 0, $n, $scratch, 0) }
-                            $lido += $n
-                            if ($cron.ElapsedMilliseconds -ge 1000) {
-                                Set-Prog ($feito + $lido)
-                                $cron.Restart()
+                        $fsOut = New-Object IO.FileStream($dst, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None, 1MB)
+                        try {
+                            # Pre-aloca o tamanho final: menos fragmentacao e falha cedo se faltar espaco.
+                            $fsOut.SetLength($len)
+                            $lido = 0L
+                            while (($n = $fsIn.Read($buf, 0, $buf.Length)) -gt 0) {
+                                $fsOut.Write($buf, 0, $n)
+                                if ($sha) { [void]$sha.TransformBlock($buf, 0, $n, $scratch, 0) }
+                                $lido += $n
+                                if ($cron.ElapsedMilliseconds -ge 1000) {
+                                    Set-Prog ($feito + $lido)
+                                    $cron.Restart()
+                                }
                             }
-                        }
-                    } finally { $fsOut.Dispose() }
-                } finally { $fsIn.Dispose() }
+                            if ($lido -ne $len) { $fsOut.SetLength($lido); throw ("origem com {0} bytes, esperado {1} (mudou durante a copia?)" -f $lido, $len) }
+                        } finally { $fsOut.Dispose() }
+                    } finally { $fsIn.Dispose() }
 
-                if ($sha) {
-                    [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
-                    $hashHex = [BitConverter]::ToString($sha.Hash).Replace('-', '')
-                    $hashWriter.WriteLine(("{0}|{1}|{2}" -f $r.Path, $len, $hashHex))
+                    if ($sha) {
+                        [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
+                        $hashHex = [BitConverter]::ToString($sha.Hash).Replace('-', '')
+                        $hashWriter.WriteLine(("{0}|{1}|{2}" -f $r.Path, $len, $hashHex))
+                    }
+                    try { [IO.File]::SetLastWriteTimeUtc($dst, [IO.File]::GetLastWriteTimeUtc($src)) } catch { }
+                    $copiados++
+                    $ultimoErro = $null
+                    break
+                } catch {
+                    $ultimoErro = $_.Exception.Message
+                    if ($sha) { $sha.Dispose(); $sha = $null }
+                    try { if ([IO.File]::Exists($dst)) { [IO.File]::Delete($dst) } } catch { }
+                    if ($tent -lt $tentativasMax) {
+                        if (-not [IO.Directory]::Exists($raiz)) { break }
+                        Start-Sleep -Seconds 2
+                    }
+                } finally {
+                    if ($sha) { $sha.Dispose(); $sha = $null }
                 }
-                try { [IO.File]::SetLastWriteTimeUtc($dst, [IO.File]::GetLastWriteTimeUtc($src)) } catch { }
-                $copiados++
-            } catch {
-                $erros.Add(("{0}: {1}" -f $r.Path, $_.Exception.Message))
-            } finally {
-                if ($sha) { $sha.Dispose() }
+            }
+            if ($ultimoErro) {
+                $erros.Add(("{0}: {1}" -f $r.Path, $ultimoErro))
+                if ($ck) { try { $ck.WriteLine(("{0}|erro|{1}|{2}" -f (Get-Date).ToString('s'), $r.Path, $len)) } catch { } }
+            } elseif ($ck) {
+                try { $ck.WriteLine(("{0}|copiado|{1}|{2}" -f (Get-Date).ToString('s'), $r.Path, $len)) } catch { }
             }
             $feito += $len
         }
         Set-Prog $feito
         if ($erros.Count -ge 1000) { break }
     }
+    if ($ck) { try { $ck.Dispose() } catch { } }
     if ($hashWriter) { try { $hashWriter.Dispose() } catch { } }
     Set-Prog $feito
 
@@ -802,7 +875,7 @@ $script:VerifBlock = {
             $fi = New-Object IO.FileInfo($caminho)
             if (-not $fi.Exists) { $motivo = 'inacessivel' }
             elseif ($fi.Length -ne $len) { $motivo = ("tamanho {0} != {1}" -f $fi.Length, $len) }
-            elseif ($Tipo -eq 'Completa') {
+            elseif ($Tipo -eq 'Completa' -or ($Tipo -eq 'Amostra' -and ($i % 10) -eq 0)) {
                 # Usa o hash calculado durante a copia (sem reler o mestre); senao, calcula do mestre.
                 $esperado = ''
                 if ($hashes.ContainsKey([string]$r.Path)) { $esperado = [string]$hashes[[string]$r.Path] }
@@ -936,9 +1009,9 @@ function Start-Copia($s) {
         $s.Resultado = 'simulado'
         return
     }
-    $comHash = ($Verificar -eq 'Completa')
+    $hashMode = if ($Verificar -eq 'Completa') { 'Completa' } elseif ($Verificar -eq 'Amostra') { 'Amostra' } else { '' }
     try {
-        $s.Job = Start-Job -ScriptBlock $script:CopyEngine -ArgumentList $script:ManifestAtivo, $Master, ($s.Letra + ':\'), $s.Prog, $s.Log, $s.Out, $true, @($script:PastaDestino, $(if ($script:SepararCD) { $script:PastaCD } else { '' })) , $script:MaxFileSize, $s.HashPath, $comHash
+        $s.Job = Start-Job -ScriptBlock $script:CopyEngine -ArgumentList $script:ManifestAtivo, $Master, ($s.Letra + ':\'), $s.Prog, $s.Log, $s.Out, $true, @($script:PastaDestino, $(if ($script:SepararCD) { $script:PastaCD } else { '' })) , $script:MaxFileSize, $s.HashPath, $hashMode
     } catch {
         $s.Fase = 'FALHOU'
         $s.Resultado = $_.Exception.Message
@@ -1197,10 +1270,12 @@ function Invoke-Gravar {
         Write-Host '   1 - Completa (SHA256; le tudo de novo, bem mais lenta)'
         Write-Host '   2 - Rapida (confere apenas o tamanho)'
         Write-Host '   3 - Nenhuma (mais rapida: copia igual ao Windows)'
+        Write-Host '   4 - Amostra (SHA256 em 1 a cada 10; resto so tamanho)'
         $opVer = (Read-Host ("   Opcao [Enter = {0}]" -f $Verificar)).Trim()
         if ($opVer -eq '1') { $Verificar = 'Completa' }
         elseif ($opVer -eq '2') { $Verificar = 'Rapida' }
         elseif ($opVer -eq '3') { $Verificar = 'Nenhuma' }
+        elseif ($opVer -eq '4') { $Verificar = 'Amostra' }
         elseif (-not $opVer) { }
         else { Write-Item 'Opcao invalida, mantendo a configuracao atual.' 'Yellow' }
     }
@@ -1224,6 +1299,8 @@ function Invoke-Gravar {
     $ultimo = [datetime]::MinValue
     $ultimoCheck = [datetime]::MinValue
 
+    Enable-SemSuspensao
+    try {
     while ($fila.Count -gt 0 -or @($estado | Where-Object { $_.Fase -in @('Copiando', 'Verificando') }).Count -gt 0) {
         while ($fila.Count -gt 0 -and @($estado | Where-Object { $_.Fase -in @('Copiando', 'Verificando') }).Count -lt $Paralelo) {
             $l = [string]$fila.Dequeue()
@@ -1251,6 +1328,7 @@ function Invoke-Gravar {
         }
         Start-Sleep -Milliseconds 500
     }
+    } finally { Disable-SemSuspensao }
     Show-Painel $estado 'GRAVACAO PS2 CONCLUIDA'
 
     $ruins = @($estado | Where-Object { $_.Fase -ne 'OK' })
@@ -1328,6 +1406,8 @@ function Invoke-Verificar {
     $ultimo = [datetime]::MinValue
     $ultimoCheck = [datetime]::MinValue
 
+    Enable-SemSuspensao
+    try {
     while ($fila.Count -gt 0 -or @($estado | Where-Object Fase -eq 'Verificando').Count -gt 0) {
         while ($fila.Count -gt 0 -and @($estado | Where-Object Fase -eq 'Verificando').Count -lt $Paralelo) {
             $l = [string]$fila.Dequeue()
@@ -1352,6 +1432,7 @@ function Invoke-Verificar {
         }
         Start-Sleep -Milliseconds 500
     }
+    } finally { Disable-SemSuspensao }
     Show-Painel $estado 'VERIFICACAO PS2 CONCLUIDA'
 
     $ruins = @($estado | Where-Object { $_.Fase -ne 'OK' })
@@ -1781,8 +1862,8 @@ function Invoke-Configurar {
         } catch { Write-Item $_.Exception.Message 'Yellow' }
     }
 
-    $v = (Read-Host ("  Verificacao [Completa/Rapida/Nenhuma] (atual: {0})" -f $script:Cfg['Verificar'])).Trim()
-    if ($v -in @('Completa', 'Rapida', 'Nenhuma')) { $script:Cfg['Verificar'] = $v; $script:Verificar = $v }
+    $v = (Read-Host ("  Verificacao [Nenhuma/Rapida/Amostra/Completa] (atual: {0})" -f $script:Cfg['Verificar'])).Trim()
+    if ($v -in @('Completa', 'Rapida', 'Amostra', 'Nenhuma')) { $script:Cfg['Verificar'] = $v; $script:Verificar = $v }
 
     $p = Read-Host ("  Pendrives ao mesmo tempo (1 = um por vez, 2 a 8 = paralelo; atual: {0})" -f $script:Cfg['Paralelo'])
     $n = 0
@@ -1829,6 +1910,32 @@ function Invoke-Configurar {
     if ($so -in @('sim', 'nao', '1', '0', 'true', 'false', 's', 'n', 'yes', 'no')) {
         $script:SomenteISO = ($so -in @('sim', '1', 'true', 's', 'yes'))
         $script:Cfg['SomenteISO'] = if ($script:SomenteISO) { 'Sim' } else { 'Nao' }
+    }
+
+    # Aceleracao: exclusoes do Windows Defender (precisa Administrador; e reversivel).
+    Write-Host ''
+    $av = (Read-Host '  Adicionar mestre e pasta do kit as exclusoes do Windows Defender? (S/N)').Trim()
+    if ($av -match '^[SsYy]') {
+        if (-not (Test-Admin)) {
+            Write-Item 'Precisa de Administrador. Feche e abra como Admin, ou adicione manualmente.' 'Yellow'
+        } elseif (-not (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) {
+            Write-Item 'Windows Defender nao encontrado (ou gerenciado por outro antivirus).' 'Yellow'
+        } else {
+            $caminhos = @()
+            if ($Master) { $caminhos += $Master }
+            if ($script:Root) { $caminhos += $script:Root }
+            $caminhos = @($caminhos | Where-Object { $_ } | Select-Object -Unique)
+            $jaExcl = @()
+            try { $jaExcl = @((Get-MpPreference).ExclusionPath) } catch { }
+            foreach ($p in $caminhos) {
+                try {
+                    if ($jaExcl -contains $p) { Write-Item ("ja excluido: " + $p) 'DarkGray'; continue }
+                    Add-MpPreference -ExclusionPath $p -ErrorAction Stop
+                    Write-Item ("excluido: " + $p) 'Green'
+                } catch { Write-Item ("falha ao excluir {0}: {1}" -f $p, $_.Exception.Message) 'Yellow' }
+            }
+            Write-Item 'Para reverter: Settings -> Virus & threat protection -> Manage settings -> Exclusions.' 'DarkGray'
+        }
     }
 
     Save-Config $script:Cfg

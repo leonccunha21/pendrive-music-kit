@@ -26,7 +26,10 @@ Resumo do fluxo novo:
    em `PastaDestino` no `config.ini`). Se `DVD` ja existir, usa a existente;
    senao, cria. `SistemaArquivos=FAT32` (padrao) ou `exFAT`; `SepararCD=Sim`
    separa jogos de CD (subpasta `CD`) de DVD. Aceita pendrive e **USB HDD/SSD**.
-4. **Verificar** depois da gravacao.
+   Copia com buffer de 8 MB, repete arquivo com falha, pre-aloca tamanho,
+   retoma por tamanho+data e grava checkpoint; impede suspensao do PC.
+4. **Verificar** (opcional) depois da gravacao. Padrao **Nenhuma**; `Rapida`
+   confere tamanho; `Amostra` SHA256 em 1/10; `Completa` SHA256 de tudo.
 
 Ponto importante: em **FAT32 nao ha arquivo acima de 4 GB**, e muitos jogos de
 PS2 passam desse limite. O kit detecta e avisa; para esses jogos use USBExtreme
