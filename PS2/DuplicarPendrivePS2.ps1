@@ -714,6 +714,26 @@ function Save-ManifestoAtivo($itens, [string]$caminho) {
     $script:TotalJogos = @($itens).Count
 }
 
+function Get-ArquivosNovosNoMestre([string]$Raiz) {
+    # Avisa quando o mestre ganhou arquivos depois que o manifesto foi criado.
+    # Sem isso, jogos novos sao ignorados na gravacao sem nenhuma mensagem.
+    if (-not (Test-Path -LiteralPath $script:Manifest)) { return $null }
+    $raizNorm = ([string]$Raiz).TrimEnd('\')
+    if (-not (Test-Path -LiteralPath $raizNorm -PathType Container)) { return $null }
+    $manifestados = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in @(Import-Csv -LiteralPath $script:Manifest)) { [void]$manifestados.Add([string]$r.Path) }
+    $dirsIgnorados = @('System Volume Information', '$RECYCLE.BIN')
+    $arqIgnorados = @('desktop.ini', 'thumbs.db')
+    $novos = New-Object System.Collections.Generic.List[string]
+    foreach ($f in @(Get-ChildItem -LiteralPath $raizNorm -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+        if ($arqIgnorados -contains $f.Name) { continue }
+        $rel = $f.FullName.Substring($raizNorm.Length).TrimStart('\')
+        if ($dirsIgnorados -contains $rel.Split('\')[0]) { continue }
+        if (-not $manifestados.Contains($rel)) { [void]$novos.Add($rel) }
+    }
+    return [pscustomobject]@{ Quantidade = $novos.Count; Itens = $novos.ToArray() }
+}
+
 function Get-TamanhoItens($itens) {
     $t = 0L
     foreach ($i in @($itens)) { $t += [int64]$i.Length }
@@ -1558,6 +1578,15 @@ function Invoke-Gravar {
     if (-not (Test-Path -LiteralPath $script:Manifest)) {
         Write-Item 'Manifesto nao encontrado. Vou recriar a partir do mestre (pode demorar).' 'Yellow'
         [void](New-Manifesto -Raiz $Master)
+    }
+    $novosMestre = Get-ArquivosNovosNoMestre $Master
+    if ($novosMestre -and $novosMestre.Quantidade -gt 0) {
+        Write-Host ''
+        Write-Item ("AVISO: {0} arquivo(s) no mestre NAO estao no manifesto e serao IGNORADOS:" -f $novosMestre.Quantidade) 'Yellow'
+        foreach ($n in @($novosMestre.Itens | Select-Object -First 5)) { Write-Item ("  {0}" -f $n) 'DarkYellow' }
+        if ($novosMestre.Quantidade -gt 5) { Write-Item ("  ... e mais {0}" -f ($novosMestre.Quantidade - 5)) 'DarkYellow' }
+        Write-Item 'Rode a opcao 7 (Recriar manifesto) ou a opcao 1 (Preparar) para inclui-los.' 'DarkGray'
+        Write-KitLog 'MANIFESTO_DESATUALIZADO' @{ Quantidade = $novosMestre.Quantidade; Itens = @($novosMestre.Itens); Manifesto = $script:Manifest; Master = $Master }
     }
 
     $mapa = Get-MapaDestino
