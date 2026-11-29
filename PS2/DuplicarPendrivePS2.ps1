@@ -862,7 +862,8 @@ $script:CopyEngine = {
                     try {
                         $fsOut = New-Object IO.FileStream($dst, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None, 4MB, [IO.FileOptions]::SequentialScan)
                         try {
-                            # Acesso sequencial tambem no destino: dica ao cache do Windows para gravacao linear.\n                            # Pre-aloca o tamanho final: menos fragmentacao e falha cedo se faltar espaco.
+                            # Acesso sequencial tambem no destino: dica ao cache do Windows para gravacao linear.
+                            # Pre-aloca o tamanho final: menos fragmentacao e falha cedo se faltar espaco.
                             $fsOut.SetLength($len)
                             $lido = 0L
                             while (($n = $fsIn.Read($buf, 0, $buf.Length)) -gt 0) {
