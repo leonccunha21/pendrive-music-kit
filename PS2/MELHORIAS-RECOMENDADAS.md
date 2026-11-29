@@ -2,6 +2,18 @@
 
 Este documento registra as melhorias técnicas recomendadas para acelerar a gravação de jogos ISO/ZSO em pendrives, sem comprometer a integridade dos arquivos nem a compatibilidade com o OPL.
 
+## Status de implementação (atualizado)
+
+- **P1 Medir antes de alterar:** `-Modo Testar` agora gera relatório em `logs/teste_*.txt` e evento JSONL `TESTE_PENDRIVE` com escrita/leitura MB/s, modelo, FS, offset MBR e capacidade. O benchmark real ainda depende do hardware do usuário (execute em cada pendrive/porta).
+- **P2 Motores de cópia:** implementado `MotorCopia=FileStream` (padrão, estável) e `MotorCopia=Robocopy` (experimental, `/J` por arquivo, fallback se `robocopy.exe` ausente). `BufferMB` configurável (4-64, padrão 16) para FileStream. Seleção por config/CLI/menu; padrão preservado.
+- **P3 Trabalho desnecessário no destino:** varredura de espelho mede tempo de preparação (`PrepSeg`) e pula escopo vazio; relatório/log mostram preparação vs cópia. Proteção de exclusão/espelhamento mantida.
+- **P4 Telemetria:** relatório de gravação inclui motor, buffer, FS/bus/modelo, bytes efetivamente gravados, Prep/Copia/Total, MB/s médio, contagens e avisos; log por pendrive inclui MB/s por arquivo. JSONL registra telemetria em `GRAVAR_FIM`.
+- **P5 Segurança/integridade:** ordem de escrita preservada (fecha streams, valida tamanho, finaliza hash, mtime, checkpoint `copiado` só em sucesso; erro remove parcial). Checkpoint/retomada mantidos. Testes automatizados cobrem telemetria; testes de desconexão/falta de espaço/arquivo em uso permanecem validação manual/hardware.
+- **P6 Recomendações de uso/hardware:** mantidas abaixo e expostas na Ajuda do kit.
+- **Segurança (correção crítica):** `Espelhar=Nao` é agora o padrão; o kit nunca apaga arquivos extras do pendrive sem `Espelhar=Sim` **e** confirmação digitando `APAGAR`. O painel sempre exibe `Falta`/`Falta jogo` (a coluna era descartada pelo `Format-Table -AutoSize` em consoles de 80 colunas).
+
+**Importante:** nenhuma alegação de ganho de velocidade é feita sem benchmark no hardware real. Compare antes/depois com o mesmo PC, mesmos arquivos e mesmo pendrive.
+
 ## Cenário de referência
 
 - Origem: HDD (disco rígido).

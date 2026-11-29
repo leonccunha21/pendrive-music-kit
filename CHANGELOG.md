@@ -1,5 +1,25 @@
 # Changelog
 
+## Kit PS2 - 2026-11-29 (v1.4.0 - correcoes criticas: exclusao de arquivos e tempo restante)
+
+- **SEGURANCA — nao apagar mais nada por padrao:** novo `Espelhar=Nao` (padrao). O motor de copia so remove arquivos da pasta DVD/CD quando `Espelhar=Sim`. Antes, `Start-Copia` passava `$true` fixo e apagava todo jogo do pendrive que nao estivesse no mestre — fue o caso do mestre apontado para uma subpasta (`...\DVD\GRAVA`).
+- **Confirmacao explicita:** com `Espelhar=Sim`, o kit mostra quantos arquivos/GB serao apagados, lista os primeiros de cada pendrive e exige digitar `APAGAR`. Loga o evento `EXTRAS_DESTINO` com quantidades e confirmacao.
+- **Tabela de planejamento honesta:** nova coluna `Extras` (quantidade/GB). Antes o "Ja tem" contava apenas arquivos do manifesto e mostrava `0 jogos` mesmo com 28 GB no pendrive, escondendo o que seria apagado.
+- **Tempo restante visivel de novo:** `Show-Painel` nao usa mais `Format-Table -AutoSize` (em console de 80 colunas a coluna `Falta` era descartada). Painel reformulado com linhas fixas, incluindo sempre `Falta`, `Falta jogo`, `MB/s` e `Tempo`.
+- **ETA estavel:** `Update-Velocidade` suaviza a velocidade e usa a media desde o inicio como fallback, evitando `--` quando duas amostras tem o mesmo numero de bytes. `New-Eta` centraliza o calculo.
+- **Config/CLI/menu/docs:** `Espelhar` em `config.ini`, `config.exemplo.ini`, opcao 8, `-Espelhar`, diagnostico, ajuda, README e LEIA-ME.
+- **Integrado da branch `perf/ps2-sequential-write-hint`:** `FileOptions.SequentialScan` tambem no FileStream de destino e no teste de pendrive (dica de escrita/leitura linear ao cache do Windows).
+- **Testes:** 18 testes Pester passando, incluindo regressao "Mirror=false preserva arquivos extras" e cobertura de `New-Eta`/`Update-Velocidade`.
+
+## Kit PS2 - 2026-11-29 (otimizacoes de transferencia, telemetria e benchmark)
+
+- **Motor de copia configuravel (P2)**: `MotorCopia=FileStream` (padrao, estavel) ou `Robocopy` (experimental, `/J` por arquivo, fallback automatico se `robocopy.exe` ausente). `BufferMB` configuravel (4-64, padrao 16) para FileStream; Robocopy ignora. Configuravel por `config.ini`, CLI (`-MotorCopia`, `-BufferMB`) e menu opcao 8. Padrao preservado.
+- **Telemetria de gargalo (P4)**: CopyEngine registra preparacao/varredura, copia, total, bytes efetivamente gravados e MB/s medio (bytes gravados / tempo de copia). Relatorio `relatorio_*.txt` inclui motor, buffer, FS/bus/modelo por pendrive, tempos, MB/s medio e contagens; `gravar_*.log` inclui MB/s por arquivo. JSONL `GRAVAR_FIM` inclui telemetria por pendrive.
+- **Preparacao/espelho (P3)**: varredura de espelho pula escopo vazio e tem tempo medido; relatorio separa preparacao de copia. Protecoes de espelhamento/exclusao mantidas.
+- **Teste de pendrive (P1/P4)**: `-Modo Testar` gera `logs/teste_*.txt` e evento JSONL `TESTE_PENDRIVE` com escrita/leitura MB/s, modelo, FS, offset MBR, capacidade e status; util para medir gargalo real antes de trocar motor/buffer.
+- **Integridade (P5)**: ordem preservada (fecha streams, valida tamanho, finaliza hash, mtime, checkpoint `copiado` so em sucesso; erro remove parcial). Retomada/checkpoint mantidos.
+- **Docs/config**: `PS2/config.exemplo.ini`, `PS2/LEIA-ME.txt`, `README.md`, `PS2/MELHORIAS-RECOMENDADAS.md` atualizados com status/uso; sem alegacao de ganho sem benchmark no hardware real.
+
 ## Kit PS2 - 2026-11-29 (visual moderno no launcher PS2)
 
 - **Launchers `.bat` reformulados** (`ABRIR-KIT-PS2.bat` na raiz e em `PS2/`): cabecalho colorido (cores ANSI quando o terminal suporta VT, com fallback `color 0B` simples), versao do kit lida do motor, grade de informacoes (Kit/Script/Config/Logs/Motor/Sessao/PowerShell/Privilegio), secao `VERIFICACAO RAPIDA` (`[OK]`/`[!]`/`[X]`: PowerShell, motor, `config.ini`, pasta de logs, administrador, cores ANSI), rodape renovado com `[OK]/[X]`, codigo de saida, horario e artefatos de log (`relatorio_*`, `eventos_*.jsonl`, `transcricao_*`, `*.progress`, `*.ok.csv`), mensagens de erro fatais reformatadas e `Pressione qualquer tecla...`. UTF-8 + CRLF, sem dependencias extras; comportamento preservado (`-Modo Menu`, `-NoLogo -NoProfile -ExecutionPolicy Bypass`, criacao de `logs`, `endlocal`, `exit /b` com o codigo do motor).

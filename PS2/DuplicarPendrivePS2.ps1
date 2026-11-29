@@ -22,6 +22,8 @@
     .\DuplicarPendrivePS2.ps1 -Modo Preparar -Master D:\JogosPS2
     .\DuplicarPendrivePS2.ps1 -Modo Gravar -Drives F,G,H -Paralelo 1 -Verificar Nenhuma
     .\DuplicarPendrivePS2.ps1 -Modo Gravar -PastaDestino DVD
+    .\DuplicarPendrivePS2.ps1 -Modo Gravar -Drives F -Espelhar Nao  (padrao: mantem extras)
+    .\DuplicarPendrivePS2.ps1 -Modo Gravar -Drives F -Espelhar Sim  (pede APAGAR)
     .\DuplicarPendrivePS2.ps1 -Modo Verificar -Drives F,G
     .\DuplicarPendrivePS2.ps1 -Modo Testar -Drives F -TesteMB 256
     .\DuplicarPendrivePS2.ps1 -Modo Formatar -Drives F,G      (como Administrador)
@@ -41,10 +43,15 @@ param(
     [string]$PastaDestino = '',
     [string[]]$Drives = @(),
     [int]$Paralelo = 0,
-    [ValidateSet('Auto','Nenhuma','Rapida','Completa')]
+    [ValidateSet('Auto','Nenhuma','Rapida','Completa','Amostra')]
     [string]$Verificar = 'Auto',
     [int]$TesteMB = 256,
     [switch]$TesteCapacidade,
+    [ValidateSet('Auto','FileStream','Robocopy')]
+    [string]$MotorCopia = 'Auto',
+    [int]$BufferMB = 0,
+    [ValidateSet('Auto','Sim','Nao')]
+    [string]$Espelhar = 'Auto',
     [switch]$Forcar,
     [switch]$Simular
 )
@@ -66,7 +73,7 @@ $script:SessionId = ''
 $script:EventLog = ''
 $script:TranscriptPath = ''
 $script:TranscriptStarted = $false
-$script:Version = '1.3.0'
+$script:Version = '1.4.0'
 $script:LimiteFAT32 = 4294967295L
 if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
 
@@ -141,6 +148,46 @@ function Format-Tempo([double]$seg) {
     return ('{0}m{1:00}s' -f [int][math]::Floor($seg / 60), [int]($seg % 60))
 }
 
+# Tempo restante a partir de bytes e velocidade. Nunca esconde a coluna.
+function New-Eta([double]$bytesRestantes, [double]$mbps) {
+    if ($bytesRestantes -le 0) { return '00:00' }
+    if ($mbps -le 0.1 -or [double]::IsNaN($mbps)) { return '--' }
+    return Format-Tempo (($bytesRestantes / 1MB) / $mbps)
+}
+
+# Velocidade suavizada: evita o "--" quando duas amostras seguidas tem o mesmo
+# numero de bytes (o arquivo de progresso e escrito a cada 1s, o painel a cada 5s).
+function Update-Velocidade($s, [int64]$bytes, $agora) {
+    if ($null -eq $s.VelBytes -or $null -eq $s.VelTempo) {
+        $s.VelBytes = $bytes
+        $s.VelTempo = $agora
+        return [double]$s.Vel
+    }
+    $dt = ($agora - $s.VelTempo).TotalSeconds
+    if ($dt -lt 1) { return [double]$s.Vel }
+    $inst = (($bytes - $s.VelBytes) / 1MB) / $dt
+    if ($inst -lt 0) { $inst = 0 }
+    $s.VelBytes = $bytes
+    $s.VelTempo = $agora
+    $anterior = [double]$s.Vel
+    if ($inst -gt $anterior -and $anterior -gt 0) {
+        $s.Vel = $inst
+    } else {
+        $s.Vel = (0.7 * $anterior) + (0.3 * $inst)
+    }
+    if ($s.Vel -lt 0.1 -and $bytes -gt 0 -and $s.Inicio) {
+        $elapsed = ($agora - $s.Inicio).TotalSeconds
+        if ($elapsed -gt 1) { $s.Vel = ($bytes / 1MB) / $elapsed }
+    }
+    return [double]$s.Vel
+}
+
+function Truncar-Painel([string]$texto, [int]$max) {
+    $t = [string]$texto
+    if ($t.Length -le $max) { return $t }
+    return $t.Substring(0, [math]::Max(0, $max - 3)) + '...'
+}
+
 function Test-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $pr = New-Object Security.Principal.WindowsPrincipal($id)
@@ -189,6 +236,9 @@ function Get-Config {
         PastaCD      = 'CD'
         UsbExtreme   = 'Nao'
         SomenteISO   = 'Nao'
+        MotorCopia   = 'FileStream'
+        BufferMB     = '16'
+        Espelhar     = 'Nao'
     }
     $chaves = @{
         'master'       = 'Master'
@@ -201,6 +251,9 @@ function Get-Config {
         'pastacd'      = 'PastaCD'
         'usbextreme'   = 'UsbExtreme'
         'somenteiso'   = 'SomenteISO'
+        'motorcopia'   = 'MotorCopia'
+        'buffermb'     = 'BufferMB'
+        'espelhar'     = 'Espelhar'
     }
     if (Test-Path -LiteralPath $script:ConfigPath) {
         foreach ($linha in (Get-Content -LiteralPath $script:ConfigPath -ErrorAction SilentlyContinue)) {
@@ -230,7 +283,11 @@ function Save-Config($cfg) {
         '# SepararCD    = Sim/Nao - separa jogos de CD (pasta CD) de jogos de DVD (PastaDestino)',
         '# PastaCD      = pasta de CD na RAIZ do pendrive (padrao CD)',
         '# UsbExtreme   = Sim/Nao - grava arquivos USBExtreme (ul.*) na RAIZ do pendrive (padrao Nao: ignora)',
-        '# SomenteISO   = Sim/Nao - copia apenas .iso/.zso (padrao Nao: copia tudo, exceto ul.* e >4GB no FAT32)'
+        '# SomenteISO   = Sim/Nao - copia apenas .iso/.zso (padrao Nao: copia tudo, exceto ul.* e >4GB no FAT32)',
+        '# MotorCopia   = FileStream (padrao, estavel) ou Robocopy (experimental; /J por arquivo)',
+        '# BufferMB     = tamanho do buffer do FileStream em MB (padrao 16; 4-64). Ignorado no Robocopy.',
+        '# Espelhar     = Nao (padrao, SEGURO: nunca apaga arquivos do pendrive).',
+        '#                Sim apaga da pasta DVD/CD o que nao estiver no mestre (pede APAGAR).'
     )
     foreach ($k in @($cfg.Keys)) { $linhas += ("{0}={1}" -f $k, $cfg[$k]) }
     Set-Content -LiteralPath $script:ConfigPath -Value $linhas -Encoding UTF8
@@ -258,6 +315,21 @@ if ($script:NomeVolume.Length -gt 11) { $script:NomeVolume = $script:NomeVolume.
 $script:SistemaArquivos = if ((([string]$script:Cfg['SistemaArquivos']).Trim()) -match '(?i)^exfat$') { 'exFAT' } else { 'FAT32' }
 $script:UsaFAT32 = ($script:SistemaArquivos -eq 'FAT32')
 $script:MaxFileSize = if ($script:UsaFAT32) { $script:LimiteFAT32 } else { 0L }
+
+$script:MotorCopia = 'FileStream'
+$motorRaw = if ($MotorCopia -and $MotorCopia -ne 'Auto') { $MotorCopia } else { [string]$script:Cfg['MotorCopia'] }
+if ($motorRaw -match '(?i)^robocopy$') { $script:MotorCopia = 'Robocopy' } else { $script:MotorCopia = 'FileStream' }
+$script:BufferMB = 16
+$bufRaw = if ($BufferMB -gt 0) { $BufferMB } else { 0 }
+if ($bufRaw -le 0) { [void][int]::TryParse(([string]$script:Cfg['BufferMB']), [ref]$bufRaw) }
+if ($bufRaw -lt 4) { $bufRaw = 16 }
+if ($bufRaw -gt 64) { $bufRaw = 64 }
+$script:BufferMB = [int]$bufRaw
+
+# SEGURANCA: por padrao NAO apagar nada do pendrive. Somente Espelhar=Sim
+# transforma a pasta de destino em espelho exato do mestre (com confirmacao).
+$espRaw = if ($Espelhar -and $Espelhar -ne 'Auto') { $Espelhar } else { [string]$script:Cfg['Espelhar'] }
+$script:EspelharAtivo = ($espRaw.Trim().ToLowerInvariant() -in @('sim', '1', 'true', 's', 'yes', 'y'))
 
 $script:SepararCD = ((([string]$script:Cfg['SepararCD']).Trim().ToLowerInvariant()) -in @('sim', '1', 'true', 's', 'yes', 'y'))
 $script:PastaCD = 'CD'
@@ -687,13 +759,50 @@ function Get-EstadoPendrive([string]$Letra) {
     return [pscustomobject]@{ Faltando = $n; Bytes = $b; Usado = $usado }
 }
 
+function Get-ExtrasPendrive([string]$Letra) {
+    # Arquivos da pasta de destino que NAO estao no manifesto ativo.
+    # Usado para avisar e pedir confirmacao ANTES de qualquer exclusao.
+    if (-not $script:ManifestAtivo) { throw 'Manifesto de gravacao nao definido.' }
+    $raiz = $Letra + ':\'
+    $esperados = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in @(Import-Csv -LiteralPath $script:ManifestAtivo)) { [void]$esperados.Add([string]$r.Path) }
+    $dirsExcl = @('System Volume Information', '$RECYCLE.BIN')
+    $arqExcl = @('desktop.ini', 'thumbs.db')
+
+    $pastas = New-Object System.Collections.Generic.List[string]
+    [void]$pastas.Add((Join-Path $raiz $script:PastaDestino))
+    if ($script:SepararCD) {
+        $pcd = Join-Path $raiz $script:PastaCD
+        if (-not ($pastas | Where-Object { $_ -ieq $pcd })) { [void]$pastas.Add($pcd) }
+    }
+
+    $extras = New-Object System.Collections.Generic.List[object]
+    $bytes = 0L
+    foreach ($pasta in $pastas) {
+        if (-not (Test-Path -LiteralPath $pasta)) { continue }
+        foreach ($f in @(Get-ChildItem -LiteralPath $pasta -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+            $rel = $f.FullName.Substring($raiz.Length)
+            if ($arqExcl -contains $f.Name) { continue }
+            if ($dirsExcl -contains $rel.Split('\')[0]) { continue }
+            if (-not $esperados.Contains($rel)) {
+                $len = [int64]$f.Length
+                $bytes += $len
+                [void]$extras.Add([pscustomobject]@{ Path = $rel; Length = $len })
+            }
+        }
+    }
+    return [pscustomobject]@{ Quantidade = $extras.Count; Bytes = $bytes; Itens = $extras.ToArray() }
+}
+
 # ----------------------------------------------------------------------------
 #  Motor de copia (roda em segundo plano, um por pendrive)
 # ----------------------------------------------------------------------------
 
 $script:CopyEngine = {
-    param($ListaPath, $SourceRoot, $DestRoot, $ProgPath, $LogPath, $OutPath, $Mirror, $MirrorScope, $MaxFileSize, $HashPath, $HashMode)
+    param($ListaPath, $SourceRoot, $DestRoot, $ProgPath, $LogPath, $OutPath, $Mirror, $MirrorScope, $MaxFileSize, $HashPath, $HashMode, $MotorCopia = 'FileStream', $BufferMB = 16)
     $ErrorActionPreference = 'Continue'
+    $swTotal = [Diagnostics.Stopwatch]::StartNew()
+    $swPrep = [Diagnostics.Stopwatch]::StartNew()
     $raiz = $DestRoot
     if (-not $raiz.EndsWith('\')) { $raiz = $raiz + '\' }
     $dirsExcl = @('System Volume Information', '$RECYCLE.BIN')
@@ -709,6 +818,18 @@ $script:CopyEngine = {
     $feito = 0L
     $feitoItens = 0
     $totalItens = $rows.Count
+    $bytesGravados = 0L
+    $temposArquivos = New-Object System.Collections.Generic.List[string]
+    $motor = if ([string]$MotorCopia -match '(?i)^robocopy$') { 'Robocopy' } else { 'FileStream' }
+    $bufMB = [int]$BufferMB
+    if ($bufMB -lt 4) { $bufMB = 16 }
+    if ($bufMB -gt 64) { $bufMB = 64 }
+    $temRobocopy = $false
+    if ($motor -eq 'Robocopy') { $temRobocopy = [bool](Get-Command robocopy.exe -ErrorAction SilentlyContinue) }
+    if ($motor -eq 'Robocopy' -and -not $temRobocopy) {
+        $erros.Add('MotorCopia=Robocopy solicitado, mas robocopy.exe nao encontrado; usando FileStream.')
+        $motor = 'FileStream'
+    }
 
     if ($Mirror) {
         $esperados = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -719,6 +840,9 @@ $script:CopyEngine = {
             $varredura = $raiz
             if ($scope) { $varredura = Join-Path $raiz $scope }
             if (-not (Test-Path -LiteralPath $varredura)) { continue }
+            $temArquivos = @(Get-ChildItem -LiteralPath $varredura -Force -File -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0
+            $temDirs = @(Get-ChildItem -LiteralPath $varredura -Force -Directory -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0
+            if (-not $temArquivos -and -not $temDirs) { continue }
             foreach ($f in @(Get-ChildItem -LiteralPath $varredura -Recurse -File -Force -ErrorAction SilentlyContinue)) {
                 $rel = $f.FullName.Substring($raiz.Length)
                 if ($arqExcl -contains $f.Name) { continue }
@@ -738,6 +862,9 @@ $script:CopyEngine = {
         }
     }
 
+    $swPrep.Stop()
+    $swCopy = [Diagnostics.Stopwatch]::StartNew()
+
     function Set-Prog([int64]$valor, [string]$atual = '', [int64]$jogoBytes = -1, [int64]$jogoTotal = -1) {
         try {
             $ultimoErro = ''
@@ -749,7 +876,7 @@ $script:CopyEngine = {
         } catch { }
     }
 
-    $bufSize = 16MB
+    $bufSize = [int]($bufMB * 1MB)
     $buf = New-Object byte[] $bufSize
     $scratch = New-Object byte[] $bufSize
     $cron = [Diagnostics.Stopwatch]::StartNew()
@@ -851,40 +978,65 @@ $script:CopyEngine = {
             $ultimoErro = $null
             for ($tent = 1; $tent -le $tentativasMax; $tent++) {
                 $sha = $null
+                $swFile = [Diagnostics.Stopwatch]::StartNew()
                 try {
                     $pai = [IO.Path]::GetDirectoryName($dst)
                     if ($pai -and $pai -ne $ultimoPai) {
                         if (-not [IO.Directory]::Exists($pai)) { [void][IO.Directory]::CreateDirectory($pai) }
                         $ultimoPai = $pai
                     }
-                    if ($hashWriter) { $sha = [Security.Cryptography.SHA256]::Create() }
-                    $fsIn = New-Object IO.FileStream($src, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 4MB, [IO.FileOptions]::SequentialScan)
-                    try {
-                        $fsOut = New-Object IO.FileStream($dst, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None, 4MB)
+                    if ($motor -eq 'Robocopy') {
+                        Set-Prog $feito ([string]$r.Path) 0 $len
+                        $srcDir = [IO.Path]::GetDirectoryName($src)
+                        $dstDir = [IO.Path]::GetDirectoryName($dst)
+                        $srcName = [IO.Path]::GetFileName($src)
+                        $rcArgs = @($srcDir, $dstDir, $srcName, '/J', '/R:2', '/W:2', '/NJH', '/NJS', '/NP', '/NDL', '/NC', '/NS', '/XJ')
+                        $rcOut = & robocopy.exe @rcArgs 2>&1
+                        $rc = $LASTEXITCODE
+                        if ($rc -ge 8) { throw ("robocopy codigo {0}: {1}" -f $rc, (($rcOut | Select-Object -Last 2) -join ' ')) }
+                        $fiOut = New-Object IO.FileInfo($dst)
+                        if (-not $fiOut.Exists) { throw 'robocopy concluiu sem criar o arquivo de destino' }
+                        if ($fiOut.Length -ne $len) { try { [IO.File]::Delete($dst) } catch { }; throw ("destino com {0} bytes, esperado {1}" -f $fiOut.Length, $len) }
+                        if ($hashWriter) {
+                            $h = (Get-FileHash -LiteralPath $src -Algorithm SHA256 -ErrorAction Stop).Hash
+                            $hashWriter.WriteLine(("{0}|{1}|{2}" -f $r.Path, $len, $h))
+                        }
+                    } else {
+                        if ($hashWriter) { $sha = [Security.Cryptography.SHA256]::Create() }
+                        $fsIn = New-Object IO.FileStream($src, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 4MB, [IO.FileOptions]::SequentialScan)
                         try {
-                            # Pre-aloca o tamanho final: menos fragmentacao e falha cedo se faltar espaco.
-                            $fsOut.SetLength($len)
-                            $lido = 0L
-                            while (($n = $fsIn.Read($buf, 0, $buf.Length)) -gt 0) {
-                                $fsOut.Write($buf, 0, $n)
-                                if ($sha) { [void]$sha.TransformBlock($buf, 0, $n, $scratch, 0) }
-                                $lido += $n
-                                if ($cron.ElapsedMilliseconds -ge 1000) {
-                                    Set-Prog ($feito + $lido) ([string]$r.Path) $lido $len
-                                    $cron.Restart()
+                            # SequentialScan tambem no destino: dica ao cache do Windows para escrita linear.
+                            $fsOut = New-Object IO.FileStream($dst, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None, 4MB, [IO.FileOptions]::SequentialScan)
+                            try {
+                                # Pre-aloca o tamanho final: menos fragmentacao e falha cedo se faltar espaco.
+                                $fsOut.SetLength($len)
+                                $lido = 0L
+                                while (($n = $fsIn.Read($buf, 0, $buf.Length)) -gt 0) {
+                                    $fsOut.Write($buf, 0, $n)
+                                    if ($sha) { [void]$sha.TransformBlock($buf, 0, $n, $scratch, 0) }
+                                    $lido += $n
+                                    if ($cron.ElapsedMilliseconds -ge 1000) {
+                                        Set-Prog ($feito + $lido) ([string]$r.Path) $lido $len
+                                        $cron.Restart()
+                                    }
                                 }
-                            }
-                            if ($lido -ne $len) { $fsOut.SetLength($lido); throw ("origem com {0} bytes, esperado {1} (mudou durante a copia?)" -f $lido, $len) }
-                        } finally { $fsOut.Dispose() }
-                    } finally { $fsIn.Dispose() }
+                                if ($lido -ne $len) { $fsOut.SetLength($lido); throw ("origem com {0} bytes, esperado {1} (mudou durante a copia?)" -f $lido, $len) }
+                            } finally { $fsOut.Dispose() }
+                        } finally { $fsIn.Dispose() }
 
-                    if ($sha) {
-                        [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
-                        $hashHex = [BitConverter]::ToString($sha.Hash).Replace('-', '')
-                        $hashWriter.WriteLine(("{0}|{1}|{2}" -f $r.Path, $len, $hashHex))
+                        if ($sha) {
+                            [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
+                            $hashHex = [BitConverter]::ToString($sha.Hash).Replace('-', '')
+                            $hashWriter.WriteLine(("{0}|{1}|{2}" -f $r.Path, $len, $hashHex))
+                        }
                     }
                     try { [IO.File]::SetLastWriteTimeUtc($dst, [IO.File]::GetLastWriteTimeUtc($src)) } catch { }
+                    $swFile.Stop()
+                    $segArq = [math]::Round($swFile.Elapsed.TotalSeconds, 2)
+                    $mbsArq = if ($segArq -gt 0) { [math]::Round(($len / 1MB) / $segArq, 2) } else { 0 }
+                    $temposArquivos.Add(("{0}|{1}|{2}|{3}" -f $r.Path, $len, $segArq, $mbsArq))
                     $copiados++
+                    $bytesGravados += $len
                     $ultimoErro = $null
                     break
                 } catch {
@@ -915,15 +1067,30 @@ $script:CopyEngine = {
     if ($hashWriter) { try { $hashWriter.Dispose() } catch { } }
     Set-Prog $feito '' 0 0
 
+    $swCopy.Stop()
+    $swTotal.Stop()
+    $prepSeg = [math]::Round($swPrep.Elapsed.TotalSeconds, 2)
+    $copiaSeg = [math]::Round($swCopy.Elapsed.TotalSeconds, 2)
+    $totalSeg = [math]::Round($swTotal.Elapsed.TotalSeconds, 2)
+    $mbsMedio = if ($copiaSeg -gt 0 -and $bytesGravados -gt 0) { [math]::Round(($bytesGravados / 1MB) / $copiaSeg, 2) } else { 0 }
+
     $res = [pscustomobject]@{
         Destino = $raiz; Total = $rows.Count; Copiados = $copiados; Pulados = $pulados
         Apagados = $apagados; Erros = $erros.Count; Itens = @($erros | Select-Object -First 100); Fim = (Get-Date).ToString('s')
+        Motor = $motor; BufferMB = $bufMB; BytesGravados = $bytesGravados
+        PrepSeg = $prepSeg; CopiaSeg = $copiaSeg; TotalSeg = $totalSeg; MBsMedio = $mbsMedio
     }
     try { $res | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $OutPath -Encoding UTF8 } catch { }
 
     $linhas = New-Object System.Collections.Generic.List[string]
     $linhas.Add(("Destino {0}: {1} copiados, {2} ja existentes, {3} apagados, {4} erro(s)" -f $raiz, $copiados, $pulados, $apagados, $erros.Count))
+    $linhas.Add(("Motor: {0}  Buffer: {1}MB  Gravados: {2:N2} MB  Prep: {3}s  Copia: {4}s  Total: {5}s  Media: {6:N2} MB/s" -f $motor, $bufMB, ($bytesGravados / 1MB), $prepSeg, $copiaSeg, $totalSeg, $mbsMedio))
     foreach ($e in $erros) { $linhas.Add("  ERRO $e") }
+    if ($temposArquivos.Count -gt 0) {
+        $linhas.Add('')
+        $linhas.Add('Arquivo|Bytes|Segundos|MBs')
+        foreach ($ta in $temposArquivos) { $linhas.Add($ta) }
+    }
     try { Set-Content -LiteralPath $LogPath -Value $linhas -Encoding UTF8 } catch { }
     $res
 }
@@ -1026,6 +1193,7 @@ function New-EstadoItem([string]$Letra) {
         Letra = $Letra; Fase = 'Na fila'; Job = $null; Log = $null; Out = $null; Prog = $null; HashPath = ''
         Livre0 = 0L; Inicio = $null; Resultado = ''; Falhas = $null; ErrosItens = @()
         Vel = 0.0; VelBytes = $null; VelTempo = $null; ErrosVistos = 0
+        Motor = ''; BufferMB = 0; BytesGravados = 0L; PrepSeg = 0.0; CopiaSeg = 0.0; TotalSeg = 0.0; MBsMedio = 0.0
     }
 }
 
@@ -1063,6 +1231,8 @@ function Show-Painel($estado, [string]$titulo) {
     $linhas = @()
     $somaPct = 0
     $jogosTotalPadrao = if ($script:TotalJogos -gt 0) { $script:TotalJogos } else { 0 }
+    $agora = Get-Date
+
     foreach ($s in ($estado | Sort-Object Letra)) {
         $pct = 0
         $pctJogo = '--'
@@ -1073,32 +1243,31 @@ function Show-Painel($estado, [string]$titulo) {
         $jogosTotal = if ($pr -and $null -ne $pr.TotalItens -and $pr.TotalItens -gt 0) { [int]$pr.TotalItens } else { $jogosTotalPadrao }
         $jogosGravados = 0
         $jogosFalhas = 0
-        $jogoAtual = '--'
+        $jogoAtual = ''
+        $detalhe = ''
+        $cor = 'Gray'
+
         if ($s.Fase -in @('Copiando', 'Verificando')) {
+            $cor = 'White'
             if ($pr -and $pr.Total -gt 0) {
-                $pct = [math]::Round(($pr.Feito / $pr.Total) * 100, 0)
-                $agora = Get-Date
-                if ($null -ne $s.VelBytes) {
-                    $dt = ($agora - $s.VelTempo).TotalSeconds
-                    if ($dt -ge 3) {
-                        $vel = (($pr.Bytes - $s.VelBytes) / 1MB) / $dt
-                        if ($vel -lt 0) { $vel = 0 }
-                        $s.VelBytes = $pr.Bytes
-                        $s.VelTempo = $agora
-                        $s.Vel = $vel
-                    } else { $vel = $s.Vel }
-                } else {
-                    $s.VelBytes = $pr.Bytes
-                    $s.VelTempo = $agora
-                }
-                if ($vel -gt 0.1 -and $pr.TotalBytes -gt $pr.Bytes) { $falta = Format-Tempo ((($pr.TotalBytes - $pr.Bytes) / 1MB) / $vel) }
+                $pct = [int][math]::Min(100, [math]::Round(($pr.Feito / $pr.Total) * 100, 0))
             }
-            if ($pct -lt 0) { $pct = 0 }
+            $vel = Update-Velocidade $s ([int64]$pr.Bytes) $agora
+            if ($pr) { $falta = New-Eta ([double]($pr.TotalBytes - $pr.Bytes)) $vel }
             if ($pr -and $null -ne $pr.JogoTotal -and $pr.JogoTotal -gt 0 -and $null -ne $pr.JogoBytes -and $pr.JogoBytes -ge 0) {
                 $pctJogo = [int][math]::Min(100, [math]::Round(($pr.JogoBytes / $pr.JogoTotal) * 100, 0))
-                if ($vel -gt 0.1 -and $pr.JogoTotal -gt $pr.JogoBytes) { $faltaJogo = Format-Tempo ((($pr.JogoTotal - $pr.JogoBytes) / 1MB) / $vel) }
+                $faltaJogo = New-Eta ([double]($pr.JogoTotal - $pr.JogoBytes)) $vel
+                $detalhe = ("{0}  ({1} / {2})  jogo: {3}" -f (Truncar-Painel ([string]$pr.Atual) 44), (Format-GB ([double]$pr.JogoBytes)), (Format-GB ([double]$pr.JogoTotal)), $faltaJogo)
+            } elseif ($pr -and $pr.Atual) {
+                $detalhe = Truncar-Painel ([string]$pr.Atual) 70
             }
-        } elseif ($s.Fase -eq 'OK' -or $s.Fase -eq 'FALHOU') { $pct = 100; $pctJogo = 100; $faltaJogo = '00:00:00' }
+        } elseif ($s.Fase -eq 'OK' -or $s.Fase -eq 'FALHOU') {
+            $pct = 100
+            $pctJogo = 100
+            $falta = '00:00'
+            $faltaJogo = '00:00'
+            $cor = if ($s.Fase -eq 'OK') { 'Green' } else { 'Red' }
+        }
 
         if ($s.Fase -eq 'OK') { $jogosGravados = $jogosTotal }
         if ($pr -and $null -ne $pr.Gravados) { $jogosGravados = [int]$pr.Gravados }
@@ -1111,9 +1280,11 @@ function Show-Painel($estado, [string]$titulo) {
 
         $obs = [string]$s.Resultado
         if (-not $obs -and $pr -and $pr.UltimoErro) { $obs = [string]$pr.UltimoErro }
-        $t = if ($s.Inicio) { (Get-Date) - $s.Inicio } else { [timespan]::Zero }
+        $t = if ($s.Inicio) { $agora - $s.Inicio } else { [timespan]::Zero }
         if (-not $obs -and $s.Fase -in @('Copiando', 'Verificando') -and $vel -lt 0.1 -and $t.TotalSeconds -gt 30) { $obs = 'aguardando disco/USB...' }
-        if ($obs.Length -gt 80) { $obs = $obs.Substring(0, 77) + '...' }
+        if ($obs.Length -gt 34) { $obs = $obs.Substring(0, 31) + '...' }
+        if ($obs -and -not $detalhe) { $detalhe = Truncar-Painel $obs 70 }
+
         $linhas += [pscustomobject]@{
             Pendrive         = "$($s.Letra):"
             Fase             = $s.Fase
@@ -1128,6 +1299,8 @@ function Show-Painel($estado, [string]$titulo) {
             Falta            = $falta
             'Falta jogo'     = $faltaJogo
             Obs              = $obs
+            Cor              = $cor
+            Detalhe          = $detalhe
         }
     }
 
@@ -1135,17 +1308,28 @@ function Show-Painel($estado, [string]$titulo) {
     $tituloJanela = ("[{0}%] {1}" -f $pctGeral, $titulo)
     try { Clear-Host } catch { }
     try { $host.UI.RawUI.WindowTitle = $tituloJanela } catch { }
+    $fmt = '  {0,-9} {1,-11} {2,5} {3,5} {4,6} {5,10} {6,9} {7,9} {8,6}'
     Write-Host ''
     Write-Host ("  " + $titulo) -ForegroundColor Cyan
-    Write-Host ("  Progresso geral: {0}% (todos os jogos)   Mestre: {1}   Jogos total: {2} ({3})   Destino: {4}   Verificacao: {5}" -f $pctGeral, $Master, $jogosTotalPadrao, (Format-GB $script:TamanhoAtivo), $script:PastaDestino, $Verificar) -ForegroundColor DarkGray
-    Write-Host '  Por pendrive: Total % = todos os jogos; Jogo % = jogo atual; Falta = total restante; Falta jogo = jogo atual. Jogos gravados = copiados/ja existentes; Faltando = total menos gravados.' -ForegroundColor DarkGray
+    Write-Host ("  Progresso: {0}%  |  {1} jogo(s) ({2})  |  Destino: {3}  |  Verificacao: {4}" -f $pctGeral, $jogosTotalPadrao, (Format-GB ([double]$script:TamanhoAtivo)), $script:PastaDestino, $Verificar) -ForegroundColor DarkGray
+    Write-Host ("  Mestre: {0}" -f (Truncar-Painel ([string]$Master) 70)) -ForegroundColor DarkGray
     Write-Host ''
-    Write-Host (($linhas | Format-Table -AutoSize | Out-String).TrimEnd())
+    Write-Host ($fmt -f 'Pendrive','Fase','Total','Jogo','MB/s','Tempo','Falta','Falta jogo','Erros') -ForegroundColor DarkCyan
+    Write-Host ('  ' + ('-' * 76)) -ForegroundColor DarkGray
+    foreach ($l in $linhas) {
+        $totalTxt = ("{0}%" -f $l.'Total %')
+        $jogoTxt = if ($l.'Jogo %' -eq '--') { '--' } else { ("{0}%" -f $l.'Jogo %') }
+        $mbsTxt = ('{0:N1}' -f ([double]$l.'MB/s'))
+        Write-Host ($fmt -f $l.Pendrive, $l.Fase, $totalTxt, $jogoTxt, $mbsTxt, $l.Tempo, $l.Falta, $l.'Falta jogo', $l.Falhas) -ForegroundColor $l.Cor
+        if ($l.Detalhe) { Write-Host ('           ' + (Truncar-Painel $l.Detalhe 70)) -ForegroundColor DarkGray }
+    }
+    Write-Host ''
+    Write-Host '  Falta = tempo restante total; Falta jogo = tempo do jogo atual; Tempo = tempo decorrido.' -ForegroundColor DarkGray
     Write-Host '  OK = copia concluida. Use ejetar/remover hardware com seguranca antes de tirar.' -ForegroundColor DarkGray
     Write-KitLog 'PROGRESSO' @{
         Titulo = $titulo; ProgressoGeral = $pctGeral; JogosTotal = $jogosTotalPadrao
         Mestre = $Master; Destino = $script:PastaDestino; Verificacao = $Verificar
-        Pendrives = @($linhas)
+        Pendrives = @($linhas | Select-Object * -ExcludeProperty Cor, Detalhe)
     }
 }
 
@@ -1166,6 +1350,7 @@ function Start-Copia($s) {
         Pendrive = $s.Letra; Manifesto = $script:ManifestAtivo; Master = $Master
         Destino = (Get-PastaDestinoPendrive $s.Letra); Progress = $s.Prog; Log = $s.Log
         Out = $s.Out; HashPath = $s.HashPath; Verificar = $Verificar; Simular = $Simular
+        Motor = $script:MotorCopia; BufferMB = $script:BufferMB; Espelhar = [bool]$script:EspelharAtivo
     }
     if ($Simular) {
         Write-Item ("[simulado] copiar {0} -> {1}" -f $Master, (Get-PastaDestinoPendrive $s.Letra)) 'Yellow'
@@ -1175,7 +1360,7 @@ function Start-Copia($s) {
     }
     $hashMode = if ($Verificar -eq 'Completa') { 'Completa' } elseif ($Verificar -eq 'Amostra') { 'Amostra' } else { '' }
     try {
-        $s.Job = Start-Job -ScriptBlock $script:CopyEngine -ArgumentList $script:ManifestAtivo, $Master, ($s.Letra + ':\'), $s.Prog, $s.Log, $s.Out, $true, @($script:PastaDestino, $(if ($script:SepararCD) { $script:PastaCD } else { '' })) , $script:MaxFileSize, $s.HashPath, $hashMode
+        $s.Job = Start-Job -ScriptBlock $script:CopyEngine -ArgumentList $script:ManifestAtivo, $Master, ($s.Letra + ':\'), $s.Prog, $s.Log, $s.Out, $script:EspelharAtivo, @($script:PastaDestino, $(if ($script:SepararCD) { $script:PastaCD } else { '' })) , $script:MaxFileSize, $s.HashPath, $hashMode, $script:MotorCopia, $script:BufferMB
     } catch {
         $s.Fase = 'FALHOU'
         $s.Resultado = $_.Exception.Message
@@ -1193,6 +1378,13 @@ function Complete-Copia($s) {
     if ($r) {
         $s.Falhas = [int]$r.Erros
         $s.ErrosItens = @($r.Itens)
+        if ($r.PSObject.Properties['Motor']) { $s.Motor = [string]$r.Motor }
+        if ($r.PSObject.Properties['BufferMB']) { $s.BufferMB = [int]$r.BufferMB }
+        if ($r.PSObject.Properties['BytesGravados']) { $s.BytesGravados = [int64]$r.BytesGravados }
+        if ($r.PSObject.Properties['PrepSeg']) { $s.PrepSeg = [double]$r.PrepSeg }
+        if ($r.PSObject.Properties['CopiaSeg']) { $s.CopiaSeg = [double]$r.CopiaSeg }
+        if ($r.PSObject.Properties['TotalSeg']) { $s.TotalSeg = [double]$r.TotalSeg }
+        if ($r.PSObject.Properties['MBsMedio']) { $s.MBsMedio = [double]$r.MBsMedio }
         if ($s.Falhas -eq 0) {
             $s.Resultado = ("{0} copiados" -f $r.Copiados)
             if ($Verificar -eq 'Nenhuma') { $s.Fase = 'OK' } else { Start-Verificacao $s -UsarHashes }
@@ -1406,6 +1598,7 @@ function Invoke-Gravar {
         Master = $Master; Manifesto = $script:ManifestAtivo; Destino = $script:PastaDestino
         Jogos = $qtd; Tamanho = $tamTotal; Ignorados = $ignorados.Count; Grandes = $grandes.Count
         Verificar = $Verificar; Paralelo = $Paralelo; SistemaArquivos = $script:SistemaArquivos; Simular = $Simular.IsPresent
+        Espelhar = [bool]$script:EspelharAtivo; Motor = $script:MotorCopia; BufferMB = $script:BufferMB
     }
     Write-KitLog 'MANIFESTO_ATIVO' @{ Path = $script:ManifestAtivo; Jogos = $script:TotalJogos; Tamanho = $script:TamanhoAtivo }
 
@@ -1424,11 +1617,13 @@ function Invoke-Gravar {
             Assert-FAT32 $info
             [void](Ensure-PastaDestino $l)
             $est = Get-EstadoPendrive $l
+            $extras = Get-ExtrasPendrive $l
             $plano += [pscustomobject]@{
                 Info      = $info
                 Faltando  = $est.Faltando
                 FaltBytes = $est.Bytes
                 UsadoDVD  = $est.Usado
+                Extras    = $extras
             }
         } catch {
             $errosPlano += ("{0}: {1}" -f $l, $_.Exception.Message)
@@ -1449,12 +1644,13 @@ function Invoke-Gravar {
         }
     }
 
-    Write-Host ('  {0,-7} {1,10} {2,10} {3,18} {4,16}  {5}' -f 'Pendrive','Capacidade','Livre','Ja tem','Falta','Acao')
+    Write-Host ('  {0,-7} {1,10} {2,10} {3,20} {4,16} {5,18} {6}' -f 'Pendrive','Capacidade','Livre','Do mestre','Falta','Extras','Acao')
     foreach ($p in $plano) {
         $tem = $qtd - $p.Faltando
         $acao = if ($p.Faltando -eq 0) { 'completo' } elseif ($tem -gt 0) { 'completar' } else { 'gravar' }
         $cor = if ($p.Faltando -eq 0) { 'Green' } else { 'Gray' }
-        Write-Host ('  {0,-7} {1,10} {2,10} {3,18} {4,16}  {5}' -f ($p.Info.Letra + ':'), (Format-GB $p.Info.Capacidade), (Format-GB $p.Info.Livre), ("{0} jogo(s) ({1})" -f $tem, (Format-GB ($tamTotal - $p.FaltBytes))), ("{0} jogo(s) ({1})" -f $p.Faltando, (Format-GB $p.FaltBytes)), $acao) -ForegroundColor $cor
+        $txtExtras = if ($p.Extras.Quantidade -eq 0) { '-' } else { ("{0} arq. ({1})" -f $p.Extras.Quantidade, (Format-GB $p.Extras.Bytes)) }
+        Write-Host ('  {0,-7} {1,10} {2,10} {3,20} {4,16} {5,18} {6}' -f ($p.Info.Letra + ':'), (Format-GB $p.Info.Capacidade), (Format-GB $p.Info.Livre), ("{0} jogo(s) ({1})" -f $tem, (Format-GB ($tamTotal - $p.FaltBytes))), ("{0} jogo(s) ({1})" -f $p.Faltando, (Format-GB $p.FaltBytes)), $txtExtras, $acao) -ForegroundColor $cor
     }
     Write-Host ''
 
@@ -1478,11 +1674,36 @@ function Invoke-Gravar {
         throw 'Um ou mais pendrives nao tem espaco suficiente. Nada foi gravado.'
     }
 
-    $comConteudo = @($plano | Where-Object { $_.UsadoDVD -gt 0 })
-    if ($comConteudo.Count -gt 0 -and -not $Forcar -and -not $Simular) {
-        Write-Item ("A pasta {0} ja tem arquivos em {1} pendrive(s). O que nao estiver no mestre sera APAGADO dessa pasta." -f $script:PastaDestino, $comConteudo.Count) 'Yellow'
-        Write-Item 'As outras pastas do pendrive (OPL, ART, VMC, etc.) NAO serao alteradas.' 'DarkGray'
-        if ((Read-Host '  Continuar? (S/N)') -notmatch '^[SsYy]') { throw 'Cancelado.' }
+    # Seguranca: arquivos extras so sao apagados com Espelhar=Sim E confirmacao explicita.
+    $comExtras = @($plano | Where-Object { $_.Extras.Quantidade -gt 0 })
+    if ($comExtras.Count -gt 0) {
+        $totalExtras = 0
+        $bytesExtras = 0L
+        foreach ($p in $comExtras) { $totalExtras += $p.Extras.Quantidade; $bytesExtras += $p.Extras.Bytes }
+        Write-Host ''
+        $confirmado = [bool]$Forcar
+        if ($script:EspelharAtivo) {
+            Write-Item ("ATENCAO: {0} arquivo(s) ({1}) na pasta {2} NAO estao no mestre e SERAO APAGADOS." -f $totalExtras, (Format-GB $bytesExtras), $script:PastaDestino) 'Red'
+            foreach ($p in $comExtras) {
+                Write-Item ("  {0}: {1} arquivo(s) ({2})" -f ($p.Info.Letra + ':'), $p.Extras.Quantidade, (Format-GB $p.Extras.Bytes)) 'DarkRed'
+                foreach ($e in @($p.Extras.Itens | Select-Object -First 5)) { Write-Item ("    {0}" -f $e.Path) 'DarkGray' }
+                if ($p.Extras.Quantidade -gt 5) { Write-Item ("    ... e mais {0}" -f ($p.Extras.Quantidade - 5)) 'DarkGray' }
+            }
+            Write-Item 'As outras pastas do pendrive (OPL, ART, VMC, etc.) NAO serao alteradas.' 'DarkGray'
+            if (-not $Forcar -and -not $Simular) {
+                $confirmado = ((Read-Host '  Digite APAGAR para excluir esses arquivos (outra coisa cancela)') -eq 'APAGAR')
+                if (-not $confirmado) { throw 'Cancelado. Nenhum arquivo foi apagado e nada foi gravado.' }
+            }
+            if ($Simular) { Write-Item '[simulado] os arquivos extras seriam apagados.' 'Yellow' }
+        } else {
+            Write-Item ("SEGURANCA: {0} arquivo(s) ({1}) extras na pasta {2} serao MANTIDOS." -f $totalExtras, (Format-GB $bytesExtras), $script:PastaDestino) 'Green'
+            Write-Item 'Para transformar a pasta em espelho exato do mestre, use a opcao 8 (Espelhar=Sim).' 'DarkGray'
+        }
+        Write-KitLog 'EXTRAS_DESTINO' @{
+            Espelhar = [bool]$script:EspelharAtivo; Quantidade = $totalExtras; Bytes = $bytesExtras
+            Confirmado = $confirmado; Simular = [bool]$Simular
+            Pendrives = @($comExtras | ForEach-Object { [pscustomobject]@{ Letra = $_.Info.Letra; Arquivos = $_.Extras.Quantidade; Bytes = $_.Extras.Bytes } })
+        }
     }
 
     $estado = @()
@@ -1555,16 +1776,25 @@ function Invoke-Gravar {
     }
 
     $rel = Join-Path $script:LogDir ("relatorio_{0:yyyyMMdd_HHmmss}.txt" -f (Get-Date))
+    $fsDestino = @($plano | ForEach-Object { $_.Info.FS } | Where-Object { $_ } | Select-Object -Unique) -join ','
     $linhasRel = @(
         "Relatorio de gravacao PS2 - " + (Get-Date).ToString('s'),
         "Mestre: $Master",
         "Pasta destino: $script:PastaDestino",
         "Jogos: $qtd  Tamanho: $(Format-GB $tamTotal)",
         "Ignorados >4GB: $($grandes.Count)   USBExtreme: $($ignorados.Count)",
+        "Motor: $($script:MotorCopia)  Buffer: $($script:BufferMB)MB  Verificar: $Verificar  Paralelo: $Paralelo",
+        "SistemaArquivos: $($script:SistemaArquivos)  FS destino detectado: $fsDestino",
+        "Obs: MB/s = bytes efetivamente gravados / tempo de copia (nao inclui preparacao/verificacao).",
         ''
     )
     foreach ($s in ($estado | Sort-Object Letra)) {
+        $seg = if ($s.Inicio) { [math]::Round(((Get-Date) - $s.Inicio).TotalSeconds, 1) } else { 0 }
+        $pInfo = @($plano | Where-Object { $_.Info.Letra -eq $s.Letra } | Select-Object -First 1)
+        $modelo = ''; $fs = ''; $bus = ''
+        if ($pInfo) { $modelo = [string]$pInfo.Info.Modelo; $fs = [string]$pInfo.Info.FS; $bus = [string]$pInfo.Info.Disco.BusType }
         $linhasRel += ("{0}: {1} - {2}" -f $s.Letra, $s.Fase, $s.Resultado)
+        $linhasRel += ("  Modelo={0} FS={1} Bus={2} Motor={3} BufferMB={4} BytesGravados={5} Prep={6}s Copia={7}s TotalMotor={8}s MBsMedio={9} TempoSessao={10}s" -f $modelo, $fs, $bus, $s.Motor, $s.BufferMB, $s.BytesGravados, $s.PrepSeg, $s.CopiaSeg, $s.TotalSeg, $s.MBsMedio, $seg)
         foreach ($e in @($s.ErrosItens | Select-Object -First 20)) { $linhasRel += ("  ERRO: {0}" -f $e) }
         if (@($s.ErrosItens).Count -gt 20) { $linhasRel += ("  ... e mais {0} erro(s)" -f (@($s.ErrosItens).Count - 20)) }
     }
@@ -1575,6 +1805,8 @@ function Invoke-Gravar {
     Write-KitLog 'GRAVAR_FIM' @{
         OK = $ok.Count; Falhas = $ruins.Count; PendrivesOK = @($ok | ForEach-Object { $_.Letra })
         PendrivesRuins = @($ruins | ForEach-Object { [pscustomobject]@{ Letra = $_.Letra; Fase = $_.Fase; Resultado = $_.Resultado; Falhas = $_.Falhas } })
+        Motor = $script:MotorCopia; BufferMB = $script:BufferMB; Verificar = $Verificar
+        Pendrives = @($estado | ForEach-Object { [pscustomobject]@{ Letra = $_.Letra; Fase = $_.Fase; Motor = $_.Motor; BufferMB = $_.BufferMB; BytesGravados = $_.BytesGravados; PrepSeg = $_.PrepSeg; CopiaSeg = $_.CopiaSeg; TotalSeg = $_.TotalSeg; MBsMedio = $_.MBsMedio; Falhas = $_.Falhas } })
         Relatorio = $rel; EventLog = $script:EventLog; Transcript = $script:TranscriptPath
     }
 
@@ -1687,6 +1919,7 @@ function Invoke-Testar {
     $mb = if ($TesteMB -gt 0) { $TesteMB } else { 256 }
     $sha = [Security.Cryptography.SHA256]::Create()
 
+    $resultadosTeste = @()
     foreach ($l in $letras) {
         $info = Assert-DestinoSeguro $l
         $raiz = $l + ':\'
@@ -1710,7 +1943,8 @@ function Invoke-Testar {
         $gravados = 0
         $erroGravacao = ''
         try {
-            $fs = [IO.File]::Open($arquivo, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            # Mesmo buffer e dica sequencial do motor de copia: o teste mede o gargalo real.
+            $fs = New-Object IO.FileStream($arquivo, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None, 4MB, [IO.FileOptions]::SequentialScan)
             try {
                 for ($i = 0; $i -lt $chunks; $i++) {
                     $fs.Write($buf, 0, $buf.Length)
@@ -1731,7 +1965,7 @@ function Invoke-Testar {
         $ruins = 0
         $primeiroRuim = -1
         if ($gravados -gt 0) {
-            $fs = [IO.File]::Open($arquivo, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+            $fs = New-Object IO.FileStream($arquivo, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 4MB, [IO.FileOptions]::SequentialScan)
             try {
                 $rd = New-Object byte[] $bloco
                 for ($i = 0; $i -lt $gravados; $i++) {
@@ -1755,18 +1989,30 @@ function Invoke-Testar {
         try { Remove-Item -LiteralPath $arquivo -Force -ErrorAction SilentlyContinue } catch { }
 
         Write-Host ("  Gravou {0} | Leu {1} | Escrita {2:N1} MB/s | Leitura {3:N1} MB/s" -f (Format-GB ($gravados * $bloco)), (Format-GB ($lidos * $bloco)), $velW, $velR)
-        if ($erroGravacao) { Write-Item ("ERRO ao gravar: " + $erroGravacao) 'Red' }
-        if ($ruins -eq 0 -and -not $erroGravacao -and $gravados -eq $chunks) {
-            Write-Item 'OK: gravou e leu de volta sem nenhuma diferenca.' 'Green'
-        } elseif ($ruins -gt 0) {
-            Write-Item ("FALHOU: {0} trecho(s) corrompido(s). Primeiro erro em ~{1}." -f $ruins, (Format-GB ($primeiroRuim * $bloco))) 'Red'
-            $script:Falhas++
-        } else {
-            Write-Item 'ATENCAO: a gravacao parou antes do fim - pode ser capacidade falsa ou pendrive ruim.' 'Yellow'
-            $script:Falhas++
+        $statusTeste = 'OK'
+        if ($erroGravacao) { $statusTeste = 'ERRO_GRAVACAO'; Write-Item ("ERRO ao gravar: " + $erroGravacao) 'Red' }
+        elseif ($ruins -gt 0) { $statusTeste = 'CORROMPIDO'; Write-Item ("FALHOU: {0} trecho(s) corrompido(s). Primeiro erro em ~{1}." -f $ruins, (Format-GB ($primeiroRuim * $bloco))) 'Red'; $script:Falhas++ }
+        elseif ($gravados -ne $chunks) { $statusTeste = 'INCOMPLETO'; Write-Item 'ATENCAO: a gravacao parou antes do fim - pode ser capacidade falsa ou pendrive ruim.' 'Yellow'; $script:Falhas++ }
+        else { Write-Item 'OK: gravou e leu de volta sem nenhuma diferenca.' 'Green' }
+        $resultadosTeste += [pscustomobject]@{
+            Letra = $l; Modelo = $info.Disco.FriendlyName; FS = $info.Volume.FileSystem; CapacidadeGB = [math]::Round($info.Capacidade / 1GB, 2)
+            OffsetMB = $info.OffsetMB; TestadoMB = [math]::Round(($gravados * $bloco) / 1MB, 1)
+            EscritaMBs = [math]::Round($velW, 2); LeituraMBs = [math]::Round($velR, 2)
+            Status = $statusTeste; Erro = $erroGravacao; Ruins = $ruins
         }
     }
     try { $sha.Dispose() } catch { }
+    if ($resultadosTeste.Count -gt 0) {
+        $relTeste = Join-Path $script:LogDir ("teste_{0:yyyyMMdd_HHmmss}.txt" -f (Get-Date))
+        $linhasTeste = @("Teste de pendrive PS2 - $(Get-Date -Format s)", "Motor atual: $($script:MotorCopia)  BufferMB: $($script:BufferMB)", '')
+        foreach ($rt in $resultadosTeste) {
+            $linhasTeste += ("{0}: {1} | FS={2} | {3}GB | OffsetMB={4} | Testado={5}MB | Escrita={6}MB/s | Leitura={7}MB/s | {8}" -f $rt.Letra, $rt.Modelo, $rt.FS, $rt.CapacidadeGB, $rt.OffsetMB, $rt.TestadoMB, $rt.EscritaMBs, $rt.LeituraMBs, $rt.Status)
+            if ($rt.Erro) { $linhasTeste += ("  ERRO: " + $rt.Erro) }
+        }
+        Set-Content -LiteralPath $relTeste -Value $linhasTeste -Encoding UTF8
+        Write-Item ("Relatorio de teste: " + $relTeste) 'DarkGray'
+        Write-KitLog 'TESTE_PENDRIVE' @{ Resultados = @($resultadosTeste); Relatorio = $relTeste }
+    }
 }
 
 # ----------------------------------------------------------------------------
@@ -2129,6 +2375,33 @@ function Invoke-Configurar {
         $script:Cfg['SomenteISO'] = if ($script:SomenteISO) { 'Sim' } else { 'Nao' }
     }
 
+    $mc = (Read-Host ("  Motor de copia [FileStream/Robocopy] (atual: {0}; Robocopy=experimental)" -f $script:MotorCopia)).Trim()
+    if ($mc -match '(?i)^(FileStream|Robocopy)$') {
+        $script:MotorCopia = if ($mc -match '(?i)^robocopy$') { 'Robocopy' } else { 'FileStream' }
+        $script:Cfg['MotorCopia'] = $script:MotorCopia
+    }
+
+    $bm = (Read-Host ("  Buffer FileStream em MB [4-64] (atual: {0}; ignorado no Robocopy)" -f $script:BufferMB)).Trim()
+    $nBuf = 0
+    if ($bm -and [int]::TryParse($bm, [ref]$nBuf) -and $nBuf -ge 4 -and $nBuf -le 64) {
+        $script:BufferMB = [int]$nBuf
+        $script:Cfg['BufferMB'] = [string]$script:BufferMB
+    } elseif ($bm) {
+        Write-Item 'Buffer invalido (use 4 a 64) - ignorado.' 'Yellow'
+    }
+
+    Write-Host ''
+    Write-Item 'SEGURANCA: Espelhar=Sim APAGA da pasta DVD/CD todo arquivo que nao estiver no mestre.' 'Yellow'
+    $es = (Read-Host ("  Espelhar (Sim/Nao) - padrao seguro = Nao (atual: {0})" -f $(if ($script:EspelharAtivo) { 'Sim' } else { 'Nao' }))).Trim()
+    if ($es -match '^[SsYy]') {
+        $script:EspelharAtivo = $true
+        Write-Item 'ATENCAO: espelhamento ativado. A gravacao pedira APAGAR antes de excluir qualquer arquivo.' 'Yellow'
+    } elseif ($es -match '^[Nn]') {
+        $script:EspelharAtivo = $false
+        Write-Item 'Espelhamento desativado: arquivos extras do pendrive serao mantidos.' 'Green'
+    }
+    $script:Cfg['Espelhar'] = if ($script:EspelharAtivo) { 'Sim' } else { 'Nao' }
+
     # Aceleracao: exclusoes do Windows Defender (precisa Administrador; e reversivel).
     Write-Host ''
     $av = (Read-Host '  Adicionar mestre e pasta do kit as exclusoes do Windows Defender? (S/N)').Trim()
@@ -2179,6 +2452,8 @@ function Invoke-Diagnostico {
     }
     Write-Item ("Paralelo    : {0}   Verificacao: {1}" -f $Paralelo, $Verificar)
     Write-Item ("SistemaArquivos: {0}   SepararCD: {1}   PastaCD: {2}" -f $script:SistemaArquivos, $(if ($script:SepararCD) { 'Sim' } else { 'Nao' }), $script:PastaCD)
+    Write-Item ("MotorCopia  : {0}   BufferMB: {1}   Robocopy: {2}" -f $script:MotorCopia, $script:BufferMB, [bool](Get-Command robocopy.exe -ErrorAction SilentlyContinue))
+    Write-Item ("Espelhar    : {0}  ({1})" -f $(if ($script:EspelharAtivo) { 'Sim' } else { 'Nao' }), $(if ($script:EspelharAtivo) { 'apaga extras do pendrive' } else { 'seguro: mantem extras' }))
 
     Write-Host ''
     Write-Host '  Discos USB:' -ForegroundColor Cyan
@@ -2253,6 +2528,22 @@ function Show-Ajuda {
      APAGA TUDO do pendrive. O Windows nao formata FAT32 acima de
      32 GB; nesse caso use o programa FAT32 Format (guiformat).
 
+  MOTOR DE COPIA E BENCHMARK
+     - Padrao: FileStream (estavel). Experimental: Robocopy (/J por arquivo).
+       Configure em config.ini (MotorCopia=, BufferMB=) ou opcao 8.
+     - BufferMB (4-64, padrao 16) so afeta FileStream. Teste antes de mudar.
+     - Para medir o gargalo real: opcao 4 (teste 256MB) e compare escrita/leitura.
+       Se o teste ja der 2-5MB/s, o limite e pendrive/USB, nao o script.
+
+   ARQUIVOS EXTRAS / ESPELHAMENTO (SEGURANCA)
+      - Padrao: Espelhar=Nao. O kit NUNCA apaga arquivos do pendrive;
+        arquivos que nao estao no mestre sao apenas ignorados e mantidos.
+      - Se quiser que a pasta DVD/CD fique EXATAMENTE igual ao mestre,
+        use opcao 8 ou Espelhar=Sim no config.ini. Antes de apagar, o kit
+        mostra quantos arquivos/GB serao removidos e pede para digitar APAGAR.
+      - Outros arquivos do pendrive (OPL, ART, VMC, CAPAS, ul.* na raiz)
+        nunca sao alterados pela gravacao.
+
   DICAS
      - Feche o Explorer durante a gravacao.
      - Use as portas USB traseiras ou um hub com fonte.
@@ -2294,6 +2585,8 @@ function Show-Menu {
         Write-Host ("              {0}" -f (Get-ResumoMestre)) -ForegroundColor DarkGray
         Write-Host ("   Destino  : {0}\ (pasta no pendrive)" -f $script:PastaDestino) -ForegroundColor Gray
         Write-Host ("   FS       : {0}   CD/DVD separados: {1}" -f $script:SistemaArquivos, $(if ($script:SepararCD) { 'Sim' } else { 'Nao' })) -ForegroundColor Gray
+        Write-Host ("   Motor    : {0}   Buffer: {1}MB   Verificacao: {2}" -f $script:MotorCopia, $script:BufferMB, $Verificar) -ForegroundColor Gray
+        Write-Host ("   Extras   : {0}" -f $(if ($script:EspelharAtivo) { 'apaga os que nao estao no mestre (pede APAGAR)' } else { 'mantidos (seguro)' })) -ForegroundColor $(if ($script:EspelharAtivo) { 'Yellow' } else { 'DarkGray' })
         $pend = @(Get-VolumesRemoviveis)
         $txtPend = if ($pend.Count -eq 0) { 'nenhum' } else { (($pend | ForEach-Object { $_.Letra + ':' }) -join ', ') }
         Write-Host ("   Pendrives: {0}" -f $txtPend) -ForegroundColor Gray
@@ -2386,4 +2679,3 @@ try {
     }
 }
 if ($script:Falhas -gt 0) { exit 1 }
-
