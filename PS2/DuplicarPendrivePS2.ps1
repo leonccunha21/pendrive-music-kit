@@ -1024,8 +1024,8 @@ $script:VerifBlock = {
 function New-EstadoItem([string]$Letra) {
     return [pscustomobject]@{
         Letra = $Letra; Fase = 'Na fila'; Job = $null; Log = $null; Out = $null; Prog = $null; HashPath = ''
-        Livre0 = 0L; Inicio = $null; Resultado = ''; Falhas = $null
-        Vel = 0.0; VelBytes = $null; VelTempo = $null
+        Livre0 = 0L; Inicio = $null; Resultado = ''; Falhas = $null; ErrosItens = @()
+        Vel = 0.0; VelBytes = $null; VelTempo = $null; ErrosVistos = 0
     }
 }
 
@@ -1192,6 +1192,7 @@ function Complete-Copia($s) {
     }
     if ($r) {
         $s.Falhas = [int]$r.Erros
+        $s.ErrosItens = @($r.Itens)
         if ($s.Falhas -eq 0) {
             $s.Resultado = ("{0} copiados" -f $r.Copiados)
             if ($Verificar -eq 'Nenhuma') { $s.Fase = 'OK' } else { Start-Verificacao $s -UsarHashes }
@@ -1202,8 +1203,10 @@ function Complete-Copia($s) {
     } else {
         $s.Fase = 'FALHOU'
         $s.Resultado = 'falha na copia'
+        $s.ErrosItens = @()
         if ($job.ChildJobs.Count -gt 0 -and $job.ChildJobs[0].Error.Count -gt 0) {
             $s.Resultado = 'falha na copia: ' + $job.ChildJobs[0].Error[0].ToString()
+            $s.ErrosItens = @($s.Resultado)
         }
     }
     Write-KitLog 'COPIA_FIM' @{
@@ -1242,6 +1245,7 @@ function Complete-Verificacao($s) {
     }
     if ($r) {
         $s.Falhas = [int]$r.Falhas
+        $s.ErrosItens = @($r.Itens | ForEach-Object { if ($_.Motivo) { "{0}: {1}" -f $_.Path, $_.Motivo } else { [string]$_ } })
         if ($s.Falhas -eq 0) {
             $s.Fase = 'OK'
             $s.Resultado = 'verificado'
@@ -1252,6 +1256,7 @@ function Complete-Verificacao($s) {
     } else {
         $s.Fase = 'FALHOU'
         $s.Resultado = 'falha na verificacao'
+        $s.ErrosItens = @()
     }
     Write-KitLog 'VERIFICACAO_FIM' @{
         Pendrive = $s.Letra; Fase = $s.Fase; Resultado = $s.Resultado; Falhas = $s.Falhas
@@ -1509,6 +1514,15 @@ function Invoke-Gravar {
             elseif ($s.Fase -eq 'Verificando' -and $s.Job -and $s.Job.State -in @('Completed', 'Failed', 'Stopped')) { Complete-Verificacao $s }
         }
         if (((Get-Date) - $ultimo).TotalSeconds -ge 5) {
+            foreach ($s in $estado) {
+                if ($s.Fase -in @('Copiando', 'Verificando')) {
+                    $prErr = Read-Progresso $s
+                    if ($prErr -and $null -ne $prErr.Falhas -and [int]$prErr.Falhas -gt [int]$s.ErrosVistos) {
+                        Write-KitLog 'ARQUIVO_ERRO' @{ Pendrive = $s.Letra; Fase = $s.Fase; Falhas = [int]$prErr.Falhas; UltimoErro = [string]$prErr.UltimoErro; JogoAtual = [string]$prErr.Atual }
+                        $s.ErrosVistos = [int]$prErr.Falhas
+                    }
+                }
+            }
             $copiando = @($estado | Where-Object Fase -eq 'Copiando').Count
             $verificando = @($estado | Where-Object Fase -eq 'Verificando').Count
             Show-Painel $estado ("GRAVANDO PS2 - {0} copiando, {1} verificando" -f $copiando, $verificando)
@@ -1525,7 +1539,11 @@ function Invoke-Gravar {
         $script:Falhas = $ruins.Count
         Write-Host ''
         Write-Item ("ATENCAO: {0} pendrive(s) com problema." -f $ruins.Count) 'Red'
-        foreach ($r in $ruins) { Write-Item ("{0}: {1}" -f $r.Letra, $r.Resultado) 'Red' }
+        foreach ($r in $ruins) {
+            Write-Item ("{0}: {1}" -f $r.Letra, $r.Resultado) 'Red'
+            foreach ($e in @($r.ErrosItens | Select-Object -First 10)) { Write-Item ("  - {0}" -f $e) 'DarkRed' }
+            if (@($r.ErrosItens).Count -gt 10) { Write-Item ("  ... e mais {0} erro(s) no log/json" -f (@($r.ErrosItens).Count - 10)) 'DarkRed' }
+        }
     } else {
         Write-Host ''
         if ($Simular) {
@@ -1545,7 +1563,11 @@ function Invoke-Gravar {
         "Ignorados >4GB: $($grandes.Count)   USBExtreme: $($ignorados.Count)",
         ''
     )
-    foreach ($s in ($estado | Sort-Object Letra)) { $linhasRel += ("{0}: {1} - {2}" -f $s.Letra, $s.Fase, $s.Resultado) }
+    foreach ($s in ($estado | Sort-Object Letra)) {
+        $linhasRel += ("{0}: {1} - {2}" -f $s.Letra, $s.Fase, $s.Resultado)
+        foreach ($e in @($s.ErrosItens | Select-Object -First 20)) { $linhasRel += ("  ERRO: {0}" -f $e) }
+        if (@($s.ErrosItens).Count -gt 20) { $linhasRel += ("  ... e mais {0} erro(s)" -f (@($s.ErrosItens).Count - 20)) }
+    }
     Set-Content -LiteralPath $rel -Value $linhasRel -Encoding UTF8
     Write-Item ("Relatorio: " + $rel) 'DarkGray'
     Write-Item ("Eventos JSONL: " + $script:EventLog) 'DarkGray'
