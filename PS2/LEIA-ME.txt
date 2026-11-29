@@ -118,3 +118,26 @@ SOMENTE ISO/ZSO
 
   SomenteISO=Nao (padrao: copia tudo, exceto ul.* e >4GB no FAT32);
   SomenteISO=Sim copia apenas .iso/.zso. Opcao 8/config.
+
+MOTOR DE COPIA / BENCHMARK
+
+  MotorCopia=FileStream (padrao, estavel) ou Robocopy (experimental, /J por arquivo).
+  BufferMB=16 (4-64) controla o buffer do FileStream; ignorado no Robocopy.
+  Configure em config.ini ou na opcao 8. O relatorio de gravacao registra motor,
+  buffer, preparacao/copia/total, bytes gravados e MB/s medio; o log por pendrive
+  inclui MB/s por arquivo. Antes de trocar motor/buffer, rode opcao 4 (teste 256MB)
+  para medir o gargalo real do pendrive/USB.
+
+ARQUIVOS EXTRAS / ESPELHAMENTO (IMPORTANTE)
+
+  Espelhar=Nao (padrao, SEGURO): o kit NUNCA apaga arquivos do pendrive.
+  Jogos que estao no DVD/CD e nao estao no mestre sao apenas ignorados.
+  A coluna "Extras" da tabela mostra quantos arquivos/GB serao mantidos.
+
+  Espelhar=Sim: a pasta DVD/CD vira espelho exato do mestre. Antes de apagar,
+  o kit lista os arquivos extras e pede para digitar APAGAR. So apaga dentro
+  da pasta de destino; OPL, ART, VMC, CAPAS e ul.* na raiz nao sao tocados.
+  Configure em config.ini ou opcao 8. Use -Espelhar Sim na linha de comando.
+
+  O painel de gravacao mostra sempre "Falta" (tempo restante total) e
+  "Falta jogo" (tempo do jogo atual), mesmo em console de 80 colunas.

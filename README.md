@@ -28,8 +28,16 @@ Resumo do fluxo novo:
    separa jogos de CD (subpasta `CD`) de DVD. Aceita pendrive e **USB HDD/SSD**.
    Copia com buffer de 8 MB, repete arquivo com falha, pre-aloca tamanho,
    retoma por tamanho+data e grava checkpoint; impede suspensao do PC.
+   **Nunca apaga arquivos por padrao:** `Espelhar=Nao` mantem qualquer jogo
+   que ja esteja no pendrive e nao esteja no mestre. Com `Espelhar=Sim` a
+   pasta vira espelho exato do mestre, mas o kit mostra quantos arquivos/GB
+   serao removidos e exige digitar `APAGAR`.
 4. **Verificar** (opcional) depois da gravacao. Padrao **Nenhuma**; `Rapida`
    confere tamanho; `Amostra` SHA256 em 1/10; `Completa` SHA256 de tudo.
+5. **Motor/telemetria**: `MotorCopia=FileStream` (padrao) ou `Robocopy`
+   (experimental, `/J`); `BufferMB=4-64`. Relatorio/log registram preparacao,
+   copia, total, bytes gravados e MB/s medio. Use opcao 4 (teste 256MB) para
+   medir gargalo real antes de trocar motor/buffer.
 
 Ponto importante: em **FAT32 nao ha arquivo acima de 4 GB**, e muitos jogos de
 PS2 passam desse limite. O kit detecta e avisa; para esses jogos use USBExtreme

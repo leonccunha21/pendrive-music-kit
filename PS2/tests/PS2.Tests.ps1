@@ -23,7 +23,7 @@ BeforeAll {
         return [scriptblock]::Create($a.Right.Extent.Text.Trim().TrimStart('{').TrimEnd('}'))
     }
 
-    $nomes = @('Get-NomeDestinoSeguro','Get-MapaDestino','DetectarTipoMidia','Get-EstadoPendrive','Normalize-PastaDestino')
+    $nomes = @('Get-NomeDestinoSeguro','Get-MapaDestino','DetectarTipoMidia','Get-EstadoPendrive','Get-ExtrasPendrive','Normalize-PastaDestino','Format-Tempo','New-Eta','Update-Velocidade','Truncar-Painel')
     . ([scriptblock]::Create((($nomes | ForEach-Object { Get-FuncText $_ }) -join "`n")))
 
     $script:CopyEngine = Get-ScriptBlockVar 'CopyEngine'
@@ -143,6 +143,10 @@ Describe 'Motor de copia + verificacao' {
         $r.Copiados | Should -Be 2
         (Test-Path (Join-Path $script:dst 'DVD\sub\b.iso')) | Should -Be $true
         @([IO.File]::ReadAllLines($hash)).Count | Should -Be 2
+        $r.Motor | Should -Be 'FileStream'
+        [int]$r.BufferMB | Should -BeGreaterOrEqual 4
+        [double]$r.CopiaSeg | Should -BeGreaterOrEqual 0
+        [int64]$r.BytesGravados | Should -BeGreaterThan 0
     }
 
     It 'grava log incremental (checkpoint)' {
@@ -180,5 +184,74 @@ Describe 'Motor de copia + verificacao' {
     It 'verificacao Amostra confere tamanho de todos e hash de 1 em cada 10' {
         $v = & $script:VerifBlock $script:man $script:letra 'Amostra' (Join-Path $script:tmp 'v4.json') (Join-Path $script:tmp 'v4.prog') '' $script:src
         $v.Falhas | Should -Be 0
+    }
+
+    It 'CopyEngine aceita MotorCopia e BufferMB e registra telemetria' {
+        $dst2 = Join-Path $script:tmp 'dest2'
+        New-Item -ItemType Directory -Path $dst2 -Force | Out-Null
+        $letra2 = Get-FreeDriveLetter
+        & subst.exe ($letra2 + ':') $dst2 | Out-Null
+        try {
+            $prog = Join-Path $script:tmp 'pbuf.txt'; $log = Join-Path $script:tmp 'cbuf.log'; $out = Join-Path $script:tmp 'cbuf.json'; $hash = Join-Path $script:tmp 'hbuf.csv'
+            $r = & $script:CopyEngine $script:list $script:src ($letra2 + ':\') $prog $log $out $false @('DVD') 0 $hash '' 'FileStream' 8
+            $r.Erros | Should -Be 0
+            $r.Motor | Should -Be 'FileStream'
+            [int]$r.BufferMB | Should -Be 8
+            [double]$r.MBsMedio | Should -BeGreaterOrEqual 0
+        } finally {
+            & subst.exe ($letra2 + ':') /D | Out-Null
+        }
+    }
+
+    It 'Mirror=false PRESERVA arquivos extras (bug dos jogos apagados)' {
+        $extra = Join-Path $script:dst 'DVD\outro-jogo.iso'
+        [IO.File]::WriteAllBytes($extra, (New-Object byte[] 1MB))
+        $prog = Join-Path $script:tmp 'pextra.txt'; $log = Join-Path $script:tmp 'cextra.log'; $out = Join-Path $script:tmp 'cextra.json'; $hash = Join-Path $script:tmp 'hextra.csv'
+        $r = & $script:CopyEngine $script:list $script:src ($script:letra + ':\') $prog $log $out $false @('DVD') 0 $hash ''
+        $r.Apagados | Should -Be 0
+        (Test-Path -LiteralPath $extra) | Should -Be $true
+        Remove-Item -LiteralPath $extra -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'Mirror=true apaga extras somente quando espelhamento e habilitado' {
+        $extra = Join-Path $script:dst 'DVD\outro-jogo.iso'
+        [IO.File]::WriteAllBytes($extra, (New-Object byte[] 1MB))
+        $prog = Join-Path $script:tmp 'pmirror.txt'; $log = Join-Path $script:tmp 'cmirror.log'; $out = Join-Path $script:tmp 'cmirror.json'; $hash = Join-Path $script:tmp 'hmirror.csv'
+        $r = & $script:CopyEngine $script:list $script:src ($script:letra + ':\') $prog $log $out $true @('DVD') 0 $hash ''
+        $r.Apagados | Should -BeGreaterThan 0
+        (Test-Path -LiteralPath $extra) | Should -Be $false
+    }
+
+    It 'Get-ExtrasPendrive conta extras sem contar os arquivos do manifesto' {
+        $extra = Join-Path $script:dst 'DVD\extra.iso'
+        [IO.File]::WriteAllBytes($extra, (New-Object byte[] 1MB))
+        $old = $script:ManifestAtivo
+        $script:ManifestAtivo = $script:man
+        try {
+            $e = Get-ExtrasPendrive $script:letra
+            $e.Quantidade | Should -Be 1
+            $e.Bytes | Should -Be 1MB
+        } finally {
+            $script:ManifestAtivo = $old
+            Remove-Item -LiteralPath $extra -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Describe 'Tempo restante no painel' {
+    It 'New-Eta sempre produz um valor legivel' {
+        (New-Eta 100MB 10) | Should -Match '^\d+m\d{2}s$'
+        (New-Eta 100MB 0) | Should -Be '--'
+        (New-Eta 0 10) | Should -Be '00:00'
+        (New-Eta 4GB 1) | Should -Match '^\d+h\d{2}$'
+    }
+
+    It 'Update-Velocidade usa media quando o progresso nao anda' {
+        $inicio = (Get-Date).AddSeconds(-10)
+        $s = [pscustomobject]@{ Vel = 0.0; VelBytes = $null; VelTempo = $null; Inicio = $inicio }
+        $agora = Get-Date
+        [void](Update-Velocidade $s 10MB $agora)
+        $v = Update-Velocidade $s 10MB $agora.AddSeconds(1)
+        $v | Should -BeGreaterThan 0
     }
 }
