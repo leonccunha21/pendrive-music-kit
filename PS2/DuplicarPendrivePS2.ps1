@@ -586,10 +586,13 @@ function New-Manifesto {
     $lista = New-Object System.Collections.Generic.List[object]
     $totalBytes = 0L
     $i = 0
-    foreach ($f in @(Get-ChildItem -LiteralPath $raizNorm -Recurse -File -Force -ErrorAction SilentlyContinue)) {
-        if ($arqIgnorados -contains $f.Name) { continue }
-        $rel = $f.FullName.Substring($raizNorm.Length).TrimStart('\')
+    # -Name devolve caminhos relativos: nao depende do tamanho da raiz (evita
+    # quebrar quando o caminho e 8.3, como C:\Users\RUNNER~1\... no CI).
+    foreach ($rel in @(Get-ChildItem -LiteralPath $raizNorm -Recurse -File -Force -Name -ErrorAction SilentlyContinue)) {
+        if ($arqIgnorados -contains [IO.Path]::GetFileName($rel)) { continue }
         if ($dirsIgnorados -contains $rel.Split('\')[0]) { continue }
+        $f = Get-Item -LiteralPath (Join-Path $raizNorm $rel) -Force -ErrorAction SilentlyContinue
+        if (-not $f) { continue }
         $lista.Add([pscustomobject]@{ Path = $rel; Length = [int64]$f.Length; Hash = '' })
         $totalBytes += [int64]$f.Length
         $i++
@@ -714,6 +717,25 @@ function Save-ManifestoAtivo($itens, [string]$caminho) {
     $script:TotalJogos = @($itens).Count
 }
 
+function Get-ArquivosNovosNoMestre([string]$Raiz) {
+    # Avisa quando o mestre ganhou arquivos depois que o manifesto foi criado.
+    # Sem isso, jogos novos sao ignorados na gravacao sem nenhuma mensagem.
+    if (-not (Test-Path -LiteralPath $script:Manifest)) { return $null }
+    $raizNorm = ([string]$Raiz).TrimEnd('\')
+    if (-not (Test-Path -LiteralPath $raizNorm -PathType Container)) { return $null }
+    $manifestados = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in @(Import-Csv -LiteralPath $script:Manifest)) { [void]$manifestados.Add([string]$r.Path) }
+    $dirsIgnorados = @('System Volume Information', '$RECYCLE.BIN')
+    $arqIgnorados = @('desktop.ini', 'thumbs.db')
+    $novos = New-Object System.Collections.Generic.List[string]
+    foreach ($rel in @(Get-ChildItem -LiteralPath $raizNorm -Recurse -File -Force -Name -ErrorAction SilentlyContinue)) {
+        if ($arqIgnorados -contains [IO.Path]::GetFileName($rel)) { continue }
+        if ($dirsIgnorados -contains $rel.Split('\')[0]) { continue }
+        if (-not $manifestados.Contains($rel)) { [void]$novos.Add($rel) }
+    }
+    return [pscustomobject]@{ Quantidade = $novos.Count; Itens = $novos.ToArray() }
+}
+
 function Get-TamanhoItens($itens) {
     $t = 0L
     foreach ($i in @($itens)) { $t += [int64]$i.Length }
@@ -780,11 +802,14 @@ function Get-ExtrasPendrive([string]$Letra) {
     $bytes = 0L
     foreach ($pasta in $pastas) {
         if (-not (Test-Path -LiteralPath $pasta)) { continue }
-        foreach ($f in @(Get-ChildItem -LiteralPath $pasta -Recurse -File -Force -ErrorAction SilentlyContinue)) {
-            $rel = $f.FullName.Substring($raiz.Length)
-            if ($arqExcl -contains $f.Name) { continue }
+        $prefix = $pasta.Substring($raiz.Length).Trim('\')
+        foreach ($relLocal in @(Get-ChildItem -LiteralPath $pasta -Recurse -File -Force -Name -ErrorAction SilentlyContinue)) {
+            $rel = if ($prefix) { $prefix + '\' + $relLocal } else { $relLocal }
+            if ($arqExcl -contains [IO.Path]::GetFileName($rel)) { continue }
             if ($dirsExcl -contains $rel.Split('\')[0]) { continue }
             if (-not $esperados.Contains($rel)) {
+                $f = Get-Item -LiteralPath (Join-Path $pasta $relLocal) -Force -ErrorAction SilentlyContinue
+                if (-not $f) { continue }
                 $len = [int64]$f.Length
                 $bytes += $len
                 [void]$extras.Add([pscustomobject]@{ Path = $rel; Length = $len })
@@ -1558,6 +1583,15 @@ function Invoke-Gravar {
     if (-not (Test-Path -LiteralPath $script:Manifest)) {
         Write-Item 'Manifesto nao encontrado. Vou recriar a partir do mestre (pode demorar).' 'Yellow'
         [void](New-Manifesto -Raiz $Master)
+    }
+    $novosMestre = Get-ArquivosNovosNoMestre $Master
+    if ($novosMestre -and $novosMestre.Quantidade -gt 0) {
+        Write-Host ''
+        Write-Item ("AVISO: {0} arquivo(s) no mestre NAO estao no manifesto e serao IGNORADOS:" -f $novosMestre.Quantidade) 'Yellow'
+        foreach ($n in @($novosMestre.Itens | Select-Object -First 5)) { Write-Item ("  {0}" -f $n) 'DarkYellow' }
+        if ($novosMestre.Quantidade -gt 5) { Write-Item ("  ... e mais {0}" -f ($novosMestre.Quantidade - 5)) 'DarkYellow' }
+        Write-Item 'Rode a opcao 7 (Recriar manifesto) ou a opcao 1 (Preparar) para inclui-los.' 'DarkGray'
+        Write-KitLog 'MANIFESTO_DESATUALIZADO' @{ Quantidade = $novosMestre.Quantidade; Itens = @($novosMestre.Itens); Manifesto = $script:Manifest; Master = $Master }
     }
 
     $mapa = Get-MapaDestino

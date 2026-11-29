@@ -23,7 +23,7 @@ BeforeAll {
         return [scriptblock]::Create($a.Right.Extent.Text.Trim().TrimStart('{').TrimEnd('}'))
     }
 
-    $nomes = @('Get-NomeDestinoSeguro','Get-MapaDestino','DetectarTipoMidia','Get-EstadoPendrive','Get-ExtrasPendrive','Normalize-PastaDestino','Format-Tempo','New-Eta','Update-Velocidade','Truncar-Painel')
+    $nomes = @('Get-NomeDestinoSeguro','Get-MapaDestino','DetectarTipoMidia','Get-EstadoPendrive','Get-ExtrasPendrive','Get-ArquivosNovosNoMestre','Normalize-PastaDestino','Format-Tempo','New-Eta','Update-Velocidade','Truncar-Painel')
     . ([scriptblock]::Create((($nomes | ForEach-Object { Get-FuncText $_ }) -join "`n")))
 
     $script:CopyEngine = Get-ScriptBlockVar 'CopyEngine'
@@ -253,5 +253,30 @@ Describe 'Tempo restante no painel' {
         [void](Update-Velocidade $s 10MB $agora)
         $v = Update-Velocidade $s 10MB $agora.AddSeconds(1)
         $v | Should -BeGreaterThan 0
+    }
+}
+
+Describe 'Manifesto desatualizado' {
+    BeforeAll {
+        $script:tmpMan = Join-Path $env:TEMP ('pester_man_' + [Guid]::NewGuid().ToString('N'))
+        $script:masterNovo = Join-Path $script:tmpMan 'master'
+        New-Item -ItemType Directory -Path $script:masterNovo -Force | Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $script:masterNovo 'a.iso'), (New-Object byte[] 1MB))
+        $script:manNovo = Join-Path $script:tmpMan 'manifest.csv'
+        @([pscustomobject]@{ Path = 'a.iso'; Length = 1MB; Hash = '' }) | Export-Csv -LiteralPath $script:manNovo -NoTypeInformation -Encoding UTF8
+        [IO.File]::WriteAllBytes((Join-Path $script:masterNovo 'jogo-novo.iso'), (New-Object byte[] 2MB))
+        [IO.File]::WriteAllBytes((Join-Path $script:masterNovo 'desktop.ini'), (New-Object byte[] 8))
+        $script:manAntigo = $script:Manifest
+        $script:Manifest = $script:manNovo
+    }
+    AfterAll {
+        $script:Manifest = $script:manAntigo
+        if (Test-Path $script:tmpMan) { Remove-Item $script:tmpMan -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'detecta jogos novos no mestre e ignora desktop.ini' {
+        $r = Get-ArquivosNovosNoMestre $script:masterNovo
+        $r.Quantidade | Should -Be 1
+        $r.Itens[0] | Should -Be 'jogo-novo.iso'
     }
 }
