@@ -740,9 +740,11 @@ $script:CopyEngine = {
 
     function Set-Prog([int64]$valor, [string]$atual = '', [int64]$jogoBytes = -1, [int64]$jogoTotal = -1) {
         try {
+            $ultimoErro = ''
+            if ($erros.Count -gt 0) { $ultimoErro = ([string]$erros[$erros.Count - 1]).Replace('|', '/').Replace("`r", ' ').Replace("`n", ' ') }
             [IO.File]::WriteAllText(
                 $ProgPath,
-                ("{0}|{1}|{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}" -f $valor, $total, $feitoItens, $totalItens, $atual, ($copiados + $pulados), $erros.Count, $jogoBytes, $jogoTotal)
+                ("{0}|{1}|{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}" -f $valor, $total, $feitoItens, $totalItens, $atual, ($copiados + $pulados), $erros.Count, $jogoBytes, $jogoTotal, $ultimoErro)
             )
         } catch { }
     }
@@ -761,8 +763,31 @@ $script:CopyEngine = {
 
     # Log incremental (checkpoint): sobrevive a queda de energia/crash; uma linha por arquivo, com flush.
     $ck = $null
+    $ckPath = $null
+    $prevOk = @{}
     try {
         $ckPath = [IO.Path]::ChangeExtension($LogPath, '.ok.csv')
+        # Reaproveita checkpoints anteriores do mesmo pendrive para evitar recopiar jogo ja gravado.
+        $letraCk = ([string]$DestRoot).TrimEnd('\')
+        if ($letraCk.Length -ge 1) { $letraCk = $letraCk.Substring(0,1) }
+        $ckDir = [IO.Path]::GetDirectoryName($ckPath)
+        if ($ckDir -and [IO.Directory]::Exists($ckDir)) {
+            foreach ($oldCk in @(Get-ChildItem -LiteralPath $ckDir -Filter ("gravar_{0}_*.ok.csv" -f $letraCk) -File -ErrorAction SilentlyContinue)) {
+                if ($oldCk.FullName -ieq $ckPath) { continue }
+                try {
+                    foreach ($ln in @([IO.File]::ReadAllLines($oldCk.FullName))) {
+                        if (-not $ln -or $ln.StartsWith('Hora|')) { continue }
+                        $cp = $ln -split '\|', 4
+                        if ($cp.Count -lt 4) { continue }
+                        $stCk = [string]$cp[1]
+                        if ($stCk -ne 'copiado' -and $stCk -ne 'pulado') { continue }
+                        $pCk = [string]$cp[2]
+                        $lCk = [string]$cp[3]
+                        if ($pCk) { $prevOk[($pCk + '|' + $lCk)] = $true }
+                    }
+                } catch { }
+            }
+        }
         $ck = New-Object IO.StreamWriter($ckPath, $false)
         $ck.AutoFlush = $true
         $ck.WriteLine('Hora|Status|Path|Length')
@@ -789,20 +814,29 @@ $script:CopyEngine = {
         $dst = Join-Path $raiz ([string]$r.Path)
         $src = Join-Path $SourceRoot $origemRel
 
-        # Pula arquivo ja existente com mesmo tamanho E mesma data (tolerancia 2-3 s do FAT32); nao rele conteudo.
+        # Pula arquivo ja existente com mesmo tamanho e mesma data (tolerancia 3 s FAT32);
+        # ou, se a data divergir, reaproveita quando checkpoint anterior marcou como copiado/pulado com mesmo tamanho.
         $ok = $false
+        $fixMtime = $false
         $fi = New-Object IO.FileInfo($dst)
         if ($fi.Exists -and $fi.Length -eq $len) {
             $ok = $true
+            $mtimeOk = $true
+            $srcInfo = $null
             try {
                 $srcInfo = New-Object IO.FileInfo($src)
                 if ($srcInfo.Exists) {
                     $dif = [math]::Abs(($fi.LastWriteTimeUtc - $srcInfo.LastWriteTimeUtc).TotalSeconds)
-                    if ($dif -gt 3) { $ok = $false }
+                    if ($dif -gt 3) { $mtimeOk = $false }
                 }
             } catch { }
+            if (-not $mtimeOk) {
+                $ok = [bool]$prevOk.ContainsKey(([string]$r.Path + '|' + [string]$len))
+                if ($ok) { $fixMtime = $true }
+            }
         }
         if ($ok) {
+            if ($fixMtime) { try { [IO.File]::SetLastWriteTimeUtc($dst, [IO.File]::GetLastWriteTimeUtc($src)) } catch { } }
             $pulados++
             $feito += $len
             $feitoItens++
@@ -912,11 +946,18 @@ $script:VerifBlock = {
         }
     }
 
-    function Set-Prog([int64]$atual, [int64]$bytesOk, [string]$jogoAtual = '', [int64]$gravados = 0, [int64]$falhas = 0, [int64]$jogoBytes = -1, [int64]$jogoTotal = -1) {
+    function Set-Prog([int64]$atual, [int64]$bytesOk, [string]$jogoAtual = '', [int64]$gravados = 0, [int64]$falhasCount = 0, [int64]$jogoBytes = -1, [int64]$jogoTotal = -1) {
         try {
+            $ultimoErro = ''
+            $listaFalhas = Get-Variable -Name falhas -Scope 1 -ValueOnly -ErrorAction SilentlyContinue
+            if ($listaFalhas -and $listaFalhas.Count -gt 0) {
+                $u = $listaFalhas[$listaFalhas.Count - 1]
+                $ultimoErro = [string]$(if ($u.Motivo) { $u.Motivo } elseif ($u.Path) { $u.Path } else { $u })
+                $ultimoErro = $ultimoErro.Replace('|', '/').Replace("`r", ' ').Replace("`n", ' ')
+            }
             [IO.File]::WriteAllText(
                 $ProgPath,
-                ("{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}" -f $atual, $rows.Count, $bytesOk, $totBytes, $atual, $rows.Count, $jogoAtual, $gravados, $falhas, $jogoBytes, $jogoTotal)
+                ("{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}|{11}" -f $atual, $rows.Count, $bytesOk, $totBytes, $atual, $rows.Count, $jogoAtual, $gravados, $falhasCount, $jogoBytes, $jogoTotal, $ultimoErro)
             )
         } catch { }
     }
@@ -1000,6 +1041,7 @@ function Read-Progresso($s) {
     $falhas = $null
     $jogoBytes = $null
     $jogoTotal = $null
+    $ultimoErro = ''
     if ($p.Count -gt 4) { $feitoItens = [int64]$p[4] }
     if ($p.Count -gt 5) { $totalItens = [int64]$p[5] }
     if ($p.Count -gt 6) { $atual = [string]$p[6] }
@@ -1007,11 +1049,13 @@ function Read-Progresso($s) {
     if ($p.Count -gt 8) { $falhas = [int64]$p[8] }
     if ($p.Count -gt 9) { $jogoBytes = [int64]$p[9] }
     if ($p.Count -gt 10) { $jogoTotal = [int64]$p[10] }
+    if ($p.Count -gt 11) { $ultimoErro = [string]$p[11] }
     return [pscustomobject]@{
         Feito = [int64]$p[0]; Total = [int64]$p[1]; Bytes = [int64]$p[2]; TotalBytes = [int64]$p[3]
         FeitoItens = $feitoItens; TotalItens = $totalItens; Atual = $atual
         Gravados = $gravados; Falhas = $falhas
         JogoBytes = $jogoBytes; JogoTotal = $jogoTotal
+        UltimoErro = $ultimoErro
     }
 }
 
@@ -1063,6 +1107,9 @@ function Show-Painel($estado, [string]$titulo) {
         $jogosFaltando = [math]::Max(0, $jogosTotal - $jogosGravados)
         $somaPct += $pct
 
+        $obs = [string]$s.Resultado
+        if (-not $obs -and $pr -and $pr.UltimoErro) { $obs = [string]$pr.UltimoErro }
+        if ($obs.Length -gt 80) { $obs = $obs.Substring(0, 77) + '...' }
         $t = if ($s.Inicio) { (Get-Date) - $s.Inicio } else { [timespan]::Zero }
         $linhas += [pscustomobject]@{
             Pendrive         = "$($s.Letra):"
@@ -1076,7 +1123,7 @@ function Show-Painel($estado, [string]$titulo) {
             'MB/s'           = [math]::Round($vel, 1)
             Tempo            = ('{0:hh\:mm\:ss}' -f $t)
             Falta            = $falta
-            Obs              = $s.Resultado
+            Obs              = $obs
         }
     }
 

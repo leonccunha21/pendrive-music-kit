@@ -1,9 +1,14 @@
 # Changelog
 
+## Kit PS2 - 2026-11-29 (retomada mais segura e erro visivel no painel)
+
+- **Retomada/skip por checkpoint anterior**: se arquivo no pendrive tem mesmo tamanho mas data divergiu, `CopyEngine` reaproveita quando `gravar_<letra>_*.ok.csv` anterior marcou o mesmo `Path|Length` como `copiado`/`pulado`. Evita recopiar jogo já gravado; ao pular por checkpoint, tenta corrigir mtime.
+- **Último erro visível durante cópia/verificação**: `.progress` ganha campo 12 `UltimoErro` (compatível com formatos anteriores). Painel mostra o último erro em `Obs` quando há falhas, facilitando diagnóstico sem abrir log.
+
 ## Kit PS2 - 2026-11-29 (progresso total e por jogo no painel)
 
 - **Painel mostra `Total %` e `Jogo %`**: `Total %` = progresso de todos os jogos do pendrive; `Jogo %` = progresso do jogo atual. Evita sensação de travado quando um jogo grande demora. Header deixa explícito `(todos os jogos)`.
-- **`.progress` estendido para 11 campos** (compatível com 4/9): adiciona `JogoBytes|JogoTotal` no final. `Read-Progresso` aceita formatos antigos; `CopyEngine` reporta bytes lidos no jogo atual; `VerifBlock` reporta progresso do hash por jogo.
+- **`.progress` estendido para 11 campos** (compatível com 4/9): adiciona `JogoBytes|JogoTotal` no final. `Read-Progresso` aceita formatos antigos; `CopyEngine` reporta bytes lidos no jogo atual; `VerifBlock` reporta progresso do hash por jogo. (Campo 12 `UltimoErro` adicionado na entrada seguinte.)
 - `Write-KitLog` `PROGRESSO` inclui `Total %` e `Jogo %` por pendrive.
 
 ## Kit PS2 - 2026-11-29 (menos overhead de buffer no Copiando)
