@@ -7,7 +7,7 @@
        pasta que ja existe no computador.
     2) Grava os jogos em varios pendrives FAT32 ao mesmo tempo, dentro da
        pasta DVD (configuravel), mostrando porcentagem, velocidade e tempo.
-    3) Confere arquivo por arquivo (tamanho + SHA256).
+    3) Pode conferir tamanho (Rapida) ou SHA256 (Completa) - opcional.
     4) Testa pendrive (velocidade e integridade) e formata em FAT32/MBR.
 
   Requisitos do PS2/OPL:
@@ -20,7 +20,7 @@
 
   Uso avancado (linha de comando):
     .\DuplicarPendrivePS2.ps1 -Modo Preparar -Master D:\JogosPS2
-    .\DuplicarPendrivePS2.ps1 -Modo Gravar -Drives F,G,H -Paralelo 3 -Verificar Completa
+    .\DuplicarPendrivePS2.ps1 -Modo Gravar -Drives F,G,H -Paralelo 1 -Verificar Nenhuma
     .\DuplicarPendrivePS2.ps1 -Modo Gravar -PastaDestino DVD
     .\DuplicarPendrivePS2.ps1 -Modo Verificar -Drives F,G
     .\DuplicarPendrivePS2.ps1 -Modo Testar -Drives F -TesteMB 256
@@ -61,7 +61,7 @@ $script:ListaOrigem = Join-Path $script:Root 'lista_origem.csv'
 $script:ManifestAtivo = ''
 $script:TamanhoAtivo = 0L
 $script:Falhas = 0
-$script:Version = '1.0.0'
+$script:Version = '1.1.0'
 $script:LimiteFAT32 = 4294967295L
 if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
 
@@ -129,8 +129,8 @@ function Get-Config {
     $cfg = [ordered]@{
         Master       = (Join-Path $script:DesktopPath 'PS2Master')
         PastaDestino = 'DVD'
-        Verificar    = 'Completa'
-        Paralelo     = '4'
+        Verificar    = 'Nenhuma'
+        Paralelo     = '1'
         NomeVolume   = 'PS2'
         SistemaArquivos = 'FAT32'
         SepararCD    = 'Nao'
@@ -171,8 +171,8 @@ function Save-Config($cfg) {
         '# Configuracao do kit PS2. Pode editar com o Bloco de Notas.',
         '# Master       = pasta no SSD onde ficam os jogos (mestre)',
         '# PastaDestino = pasta criada no pendrive (padrao DVD)',
-        '# Verificar    = Completa, Rapida ou Nenhuma',
-        '# Paralelo     = quantos pendrives gravar ao mesmo tempo (1 a 8)',
+        '# Verificar    = Nenhuma (padrao), Rapida ou Completa',
+        '# Paralelo     = pendrives ao mesmo tempo (padrao 1 = um por vez)',
         '# NomeVolume   = nome do pendrive ao formatar (ate 11 caracteres)',
         '# SistemaArquivos = FAT32 (padrao) ou exFAT (pendrive ja exFAT + OPL 1.2+; sem limite de 4GB)',
         '# SepararCD    = Sim/Nao - separa jogos de CD (pasta CD) de jogos de DVD (PastaDestino)',
@@ -220,13 +220,13 @@ if ($Verificar -eq 'Auto') {
         'nenhuma' { $Verificar = 'Nenhuma' }
         'rapida' { $Verificar = 'Rapida' }
         'completa' { $Verificar = 'Completa' }
-        default { $Verificar = 'Completa' }
+        default { $Verificar = 'Nenhuma' }
     }
 }
 if ($Paralelo -le 0) {
     $Paralelo = 0
     [void][int]::TryParse([string]$script:Cfg['Paralelo'], [ref]$Paralelo)
-    if ($Paralelo -le 0) { $Paralelo = 4 }
+    if ($Paralelo -le 0) { $Paralelo = 1 }
 }
 if ($Paralelo -gt 8) { $Paralelo = 8 }
 if (-not (Test-Path -LiteralPath $script:ConfigPath)) { Save-Config $script:Cfg }
@@ -433,57 +433,30 @@ function Ensure-PastaDestino([string]$Letra) {
 
 function New-Manifesto {
     param([string]$Raiz, [switch]$Silencioso)
-    $todos = @(Get-ChildItem -LiteralPath $Raiz -Recurse -File -Force -ErrorAction SilentlyContinue)
-    $validos = @($todos | Where-Object {
-        $_.Name -notin @('desktop.ini', 'thumbs.db') -and
-        ($_.FullName.Substring($Raiz.Length).TrimStart('\').Split('\')[0] -notin @('System Volume Information', '$RECYCLE.BIN'))
-    })
+
+    # Indice rapido: so lista nomes e tamanhos (nao le o conteudo dos jogos).
+    $raizNorm = $Raiz.TrimEnd('\')
+    $dirsIgnorados = @('System Volume Information', '$RECYCLE.BIN')
+    $arqIgnorados = @('desktop.ini', 'thumbs.db')
     $lista = New-Object System.Collections.Generic.List[object]
-    $sumiram = New-Object System.Collections.Generic.List[string]
+    $totalBytes = 0L
     $i = 0
-    $total = $validos.Count
-    foreach ($f in $validos) {
+    foreach ($f in @(Get-ChildItem -LiteralPath $raizNorm -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+        if ($arqIgnorados -contains $f.Name) { continue }
+        $rel = $f.FullName.Substring($raizNorm.Length).TrimStart('\')
+        if ($dirsIgnorados -contains $rel.Split('\')[0]) { continue }
+        $lista.Add([pscustomobject]@{ Path = $rel; Length = [int64]$f.Length; Hash = '' })
+        $totalBytes += [int64]$f.Length
         $i++
-        $rel = $f.FullName.Substring($Raiz.Length).TrimStart('\')
-        try {
-            $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
-        } catch {
-            $sumiram.Add($rel)
-            continue
-        }
-        $lista.Add([pscustomobject]@{ Path = $rel; Length = $f.Length; Hash = $hash })
-        if (-not $Silencioso -and ($i % 5 -eq 0 -or $i -eq $total)) {
-            Write-Host ("`r  gerando manifesto {0,5}/{1} arquivos  " -f $i, $total) -NoNewline
+        if (-not $Silencioso -and ($i % 200 -eq 0)) {
+            Write-Host ("`r  indexando {0} arquivo(s)...  " -f $i) -NoNewline
         }
     }
-    if (-not $Silencioso) { Write-Host '' }
-    if ($sumiram.Count -gt 0) {
-        throw ("{0} arquivo(s) mudaram ou desapareceram durante a preparacao (ex.: {1}). O manifesto NAO foi salvo. Feche programas que estejam copiando/movendo arquivos e rode Preparar de novo." -f $sumiram.Count, $sumiram[0])
-    }
+    if (-not $Silencioso) { Write-Host ("`r  indexados {0} arquivo(s).            " -f $i) }
+    if ($i -eq 0) { throw "Nenhum arquivo encontrado em $raizNorm" }
+
     $lista | Export-Csv -LiteralPath $script:Manifest -NoTypeInformation -Encoding UTF8
-    return $lista.Count
-}
-
-function Get-TamanhoMestre {
-    if (-not (Test-Path -LiteralPath $script:Manifest)) { throw "Manifesto nao encontrado: $($script:Manifest)" }
-    $t = 0L
-    foreach ($r in (Import-Csv -LiteralPath $script:Manifest)) { $t += [int64]$r.Length }
-    return $t
-}
-
-function Test-MestreConsistente {
-    $rows = @(Import-Csv -LiteralPath $script:Manifest)
-    $esperado = 0L
-    foreach ($r in $rows) { $esperado += [int64]$r.Length }
-    $real = 0L
-    $count = 0
-    Get-ChildItem -LiteralPath $Master -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object {
-        $_.Name -notin @('desktop.ini', 'thumbs.db') -and
-        ($_.FullName.Substring($Master.Length).TrimStart('\').Split('\')[0] -notin @('System Volume Information', '$RECYCLE.BIN'))
-    } | ForEach-Object { $real += $_.Length; $count++ }
-    if ($count -ne $rows.Count -or $real -ne $esperado) {
-        throw ("Mestre inconsistente com o manifesto: {0} arquivo(s)/{1} no disco vs {2} arquivo(s)/{3} no manifesto. Rode 'Preparar' ou 'Recriar manifesto'." -f $count, (Format-GB $real), $rows.Count, (Format-GB $esperado))
-    }
+    return [pscustomobject]@{ Count = $i; TotalBytes = $totalBytes; Itens = $lista.ToArray() }
 }
 
 function DetectarTipoMidia([string]$Full, [string]$Rel) {
@@ -601,15 +574,25 @@ function Get-TamanhoItens($itens) {
     return $t
 }
 
-function Get-Faltante([string]$Letra) {
+function Get-EstadoPendrive([string]$Letra) {
+    # Uma unica varredura: descobre o que falta e quanto ja ocupa a pasta destino.
     if (-not $script:ManifestAtivo) { throw 'Manifesto de gravacao nao definido.' }
     $raiz = $Letra + ':\'
     $rows = @(Import-Csv -LiteralPath $script:ManifestAtivo)
     $mapa = @{}
-    $pasta = Join-Path $raiz $script:PastaDestino
-    if (Test-Path -LiteralPath $pasta) {
+    $usado = 0L
+
+    $pastas = New-Object System.Collections.Generic.List[string]
+    [void]$pastas.Add((Join-Path $raiz $script:PastaDestino))
+    if ($script:SepararCD) {
+        $pcd = Join-Path $raiz $script:PastaCD
+        if (-not ($pastas | Where-Object { $_ -ieq $pcd })) { [void]$pastas.Add($pcd) }
+    }
+    foreach ($pasta in $pastas) {
+        if (-not (Test-Path -LiteralPath $pasta)) { continue }
         foreach ($f in @(Get-ChildItem -LiteralPath $pasta -Recurse -File -Force -ErrorAction SilentlyContinue)) {
             $mapa[$f.FullName.Substring($raiz.Length)] = [int64]$f.Length
+            $usado += [int64]$f.Length
         }
     }
     if ($script:UsbExtreme -and (Test-Path -LiteralPath $raiz)) {
@@ -617,12 +600,7 @@ function Get-Faltante([string]$Letra) {
             $mapa[$f.Name] = [int64]$f.Length
         }
     }
-    if ($script:SepararCD -and (Test-Path -LiteralPath (Join-Path $raiz $script:PastaCD))) {
-        $pastaCD = Join-Path $raiz $script:PastaCD
-        foreach ($f in @(Get-ChildItem -LiteralPath $pastaCD -Recurse -File -Force -ErrorAction SilentlyContinue)) {
-            $mapa[$f.FullName.Substring($raiz.Length)] = [int64]$f.Length
-        }
-    }
+
     $n = 0
     $b = 0L
     foreach ($r in $rows) {
@@ -632,15 +610,7 @@ function Get-Faltante([string]$Letra) {
         $n++
         $b += $len
     }
-    return [pscustomobject]@{ Faltando = $n; Bytes = $b }
-}
-
-function Get-TamanhoPasta([string]$Letra) {
-    $pasta = Get-PastaDestinoPendrive $Letra
-    if (-not (Test-Path -LiteralPath $pasta)) { return 0L }
-    $t = 0L
-    foreach ($f in @(Get-ChildItem -LiteralPath $pasta -Recurse -File -Force -ErrorAction SilentlyContinue)) { $t += $f.Length }
-    return $t
+    return [pscustomobject]@{ Faltando = $n; Bytes = $b; Usado = $usado }
 }
 
 # ----------------------------------------------------------------------------
@@ -648,7 +618,7 @@ function Get-TamanhoPasta([string]$Letra) {
 # ----------------------------------------------------------------------------
 
 $script:CopyEngine = {
-    param($ListaPath, $SourceRoot, $DestRoot, $ProgPath, $LogPath, $OutPath, $Mirror, $MirrorScope, $MaxFileSize)
+    param($ListaPath, $SourceRoot, $DestRoot, $ProgPath, $LogPath, $OutPath, $Mirror, $MirrorScope, $MaxFileSize, $HashPath, $HashMode)
     $ErrorActionPreference = 'Continue'
     $raiz = $DestRoot
     if (-not $raiz.EndsWith('\')) { $raiz = $raiz + '\' }
@@ -692,11 +662,23 @@ $script:CopyEngine = {
         }
     }
 
-    $buf = New-Object byte[] (1MB)
-    Set-Content -LiteralPath $ProgPath -Value ("0|$total|0|$total") -Encoding ASCII
-    $i = 0
+    function Set-Prog([int64]$valor) {
+        try { [IO.File]::WriteAllText($ProgPath, ("{0}|{1}|{0}|{1}" -f $valor, $total)) } catch { }
+    }
+
+    $bufSize = 8MB
+    $buf = New-Object byte[] $bufSize
+    $scratch = New-Object byte[] $bufSize
+    $cron = [Diagnostics.Stopwatch]::StartNew()
+
+    $hashWriter = $null
+    if ($HashMode -and $HashPath) {
+        try { $hashWriter = New-Object IO.StreamWriter($HashPath, $false) } catch { $hashWriter = $null }
+    }
+
+    Set-Prog 0
+    $ultimoPai = ''
     foreach ($r in $rows) {
-        $i++
         if (-not (Test-Path -LiteralPath $raiz)) {
             $erros.Add('destino desconectado: copia interrompida')
             break
@@ -704,50 +686,71 @@ $script:CopyEngine = {
         $len = [int64]$r.Length
         if ($MaxFileSize -gt 0 -and $len -gt $MaxFileSize) {
             $erros.Add(("{0}: {1:N2} GB - maior que o limite de 4 GB do FAT32" -f $r.Path, ($len / 1GB)))
+            $feito += $len
             continue
         }
         $origemRel = [string]$r.Path
         if ($r.PSObject.Properties['Origem'] -and $r.Origem) { $origemRel = [string]$r.Origem }
         $dst = Join-Path $raiz ([string]$r.Path)
         $ok = $false
-        if (Test-Path -LiteralPath $dst) {
-            $fi = Get-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue
-            if ($fi -and $fi.Length -eq $len) { $ok = $true }
-        }
+        $fi = New-Object IO.FileInfo($dst)
+        if ($fi.Exists -and $fi.Length -eq $len) { $ok = $true }
         if ($ok) {
             $pulados++
             $feito += $len
+            if ($hashWriter) {
+                try {
+                    $src = Join-Path $SourceRoot $origemRel
+                    $h = (Get-FileHash -LiteralPath $src -Algorithm SHA256 -ErrorAction Stop).Hash
+                    $hashWriter.WriteLine(("{0}|{1}|{2}" -f $r.Path, $len, $h))
+                } catch { }
+            }
         } else {
             $src = Join-Path $SourceRoot $origemRel
+            $sha = $null
             try {
-                $pai = Split-Path -Parent $dst
-                if (-not $pai) { throw ("caminho de destino invalido: {0}" -f $dst) }
-                if (-not (Test-Path -LiteralPath $pai)) { New-Item -ItemType Directory -Path $pai -Force | Out-Null }
-                $fsIn = [IO.File]::Open($src, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                $pai = [IO.Path]::GetDirectoryName($dst)
+                if ($pai -and $pai -ne $ultimoPai) {
+                    if (-not [IO.Directory]::Exists($pai)) { [void][IO.Directory]::CreateDirectory($pai) }
+                    $ultimoPai = $pai
+                }
+                if ($hashWriter) { $sha = [Security.Cryptography.SHA256]::Create() }
+                $fsIn = New-Object IO.FileStream($src, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 1MB, [IO.FileOptions]::SequentialScan)
                 try {
-                    $fsOut = [IO.File]::Open($dst, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                    $fsOut = New-Object IO.FileStream($dst, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None, 1MB)
                     try {
                         $lido = 0L
                         while (($n = $fsIn.Read($buf, 0, $buf.Length)) -gt 0) {
                             $fsOut.Write($buf, 0, $n)
+                            if ($sha) { [void]$sha.TransformBlock($buf, 0, $n, $scratch, 0) }
                             $lido += $n
-                            if (($lido % 64MB) -lt $buf.Length) {
-                                Set-Content -LiteralPath $ProgPath -Value (("{0}|{1}|{0}|{1}" -f ($feito + $lido), $total)) -Encoding ASCII
+                            if ($cron.ElapsedMilliseconds -ge 1000) {
+                                Set-Prog ($feito + $lido)
+                                $cron.Restart()
                             }
                         }
                     } finally { $fsOut.Dispose() }
                 } finally { $fsIn.Dispose() }
+
+                if ($sha) {
+                    [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
+                    $hashHex = [BitConverter]::ToString($sha.Hash).Replace('-', '')
+                    $hashWriter.WriteLine(("{0}|{1}|{2}" -f $r.Path, $len, $hashHex))
+                }
                 try { [IO.File]::SetLastWriteTimeUtc($dst, [IO.File]::GetLastWriteTimeUtc($src)) } catch { }
                 $copiados++
-                $feito += $len
             } catch {
                 $erros.Add(("{0}: {1}" -f $r.Path, $_.Exception.Message))
+            } finally {
+                if ($sha) { $sha.Dispose() }
             }
+            $feito += $len
         }
-        Set-Content -LiteralPath $ProgPath -Value ("$feito|$total|$feito|$total") -Encoding ASCII
+        Set-Prog $feito
         if ($erros.Count -ge 1000) { break }
     }
-    Set-Content -LiteralPath $ProgPath -Value ("$feito|$total|$feito|$total") -Encoding ASCII
+    if ($hashWriter) { try { $hashWriter.Dispose() } catch { } }
+    Set-Prog $feito
 
     $res = [pscustomobject]@{
         Destino = $raiz; Total = $rows.Count; Copiados = $copiados; Pulados = $pulados
@@ -763,7 +766,7 @@ $script:CopyEngine = {
 }
 
 $script:VerifBlock = {
-    param($ManifestPath, $Letra, $Tipo, $OutPath, $ProgPath)
+    param($ManifestPath, $Letra, $Tipo, $OutPath, $ProgPath, $HashPath, $SourceRoot)
     $ErrorActionPreference = 'Continue'
     $rows = @(Import-Csv -LiteralPath $ManifestPath)
     $raiz = $Letra + ':\'
@@ -771,6 +774,22 @@ $script:VerifBlock = {
     $totBytes = 0L
     foreach ($r in $rows) { $totBytes += [int64]$r.Length }
     $bytes = 0L
+
+    $hashes = @{}
+    if ($HashPath -and (Test-Path -LiteralPath $HashPath)) {
+        foreach ($linha in @([IO.File]::ReadAllLines($HashPath))) {
+            $p = $linha -split '\|', 3
+            if ($p.Count -eq 3) { $hashes[[string]$p[0]] = [string]$p[2] }
+        }
+    }
+
+    function Set-Prog([int64]$atual, [int64]$bytesOk) {
+        try { [IO.File]::WriteAllText($ProgPath, ("{0}|{1}|{2}|{3}" -f $atual, $rows.Count, $bytesOk, $totBytes)) } catch { }
+    }
+
+    $buf = New-Object byte[] (8MB)
+    $outBuf = New-Object byte[] (8MB)
+    $cron = [Diagnostics.Stopwatch]::StartNew()
     $i = 0
     foreach ($r in $rows) {
         $i++
@@ -780,37 +799,39 @@ $script:VerifBlock = {
         if (-not (Test-Path -LiteralPath $caminho)) {
             $motivo = 'faltando'
         } else {
-            $fi = Get-Item -LiteralPath $caminho -Force -ErrorAction SilentlyContinue
-            if (-not $fi) { $motivo = 'inacessivel' }
+            $fi = New-Object IO.FileInfo($caminho)
+            if (-not $fi.Exists) { $motivo = 'inacessivel' }
             elseif ($fi.Length -ne $len) { $motivo = ("tamanho {0} != {1}" -f $fi.Length, $len) }
             elseif ($Tipo -eq 'Completa') {
-                $sha = [Security.Cryptography.SHA256]::Create()
-                $lido = 0L
-                try {
-                    $fs = [IO.File]::Open($caminho, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                # Usa o hash calculado durante a copia (sem reler o mestre); senao, calcula do mestre.
+                $esperado = ''
+                if ($hashes.ContainsKey([string]$r.Path)) { $esperado = [string]$hashes[[string]$r.Path] }
+                elseif ($SourceRoot -and $r.Origem) {
+                    try { $esperado = (Get-FileHash -LiteralPath (Join-Path $SourceRoot ([string]$r.Origem)) -Algorithm SHA256 -ErrorAction Stop).Hash } catch { }
+                }
+                if ($esperado) {
+                    $sha = [Security.Cryptography.SHA256]::Create()
                     try {
-                        $buf = New-Object byte[] (1MB)
-                        $outBuf = New-Object byte[] (1MB)
-                        while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
-                            [void]$sha.TransformBlock($buf, 0, $n, $outBuf, 0)
-                            $lido += $n
-                            if (($lido % 64MB) -lt $buf.Length) {
-                                Set-Content -LiteralPath $ProgPath -Value ("{0}|{1}|{2}|{3}" -f ($i - 1), $rows.Count, ($bytes + $lido), $totBytes) -Encoding ASCII
+                        $fs = New-Object IO.FileStream($caminho, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 1MB, [IO.FileOptions]::SequentialScan)
+                        try {
+                            while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
+                                [void]$sha.TransformBlock($buf, 0, $n, $outBuf, 0)
+                                if ($cron.ElapsedMilliseconds -ge 1000) { Set-Prog $i ($bytes + $len); $cron.Restart() }
                             }
-                        }
-                        [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
+                            [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
+                        } finally { $fs.Dispose() }
                         $hash = [BitConverter]::ToString($sha.Hash).Replace('-', '')
-                        if ($hash -ne [string]$r.Hash) { $motivo = 'conteudo (hash)' }
-                    } finally { $fs.Dispose() }
-                } catch { $motivo = 'erro ao ler: ' + $_.Exception.Message }
-                finally { $sha.Dispose() }
+                        if ($hash -ne $esperado) { $motivo = 'conteudo (hash)' }
+                    } catch { $motivo = 'erro ao ler: ' + $_.Exception.Message }
+                    finally { $sha.Dispose() }
+                }
             }
         }
         if ($motivo) { $falhas.Add([pscustomobject]@{ Path = $r.Path; Motivo = $motivo }) }
         else { $bytes += $len }
-        Set-Content -LiteralPath $ProgPath -Value ("{0}|{1}|{2}|{3}" -f $i, $rows.Count, $bytes, $totBytes) -Encoding ASCII
+        Set-Prog $i $bytes
     }
-    Set-Content -LiteralPath $ProgPath -Value ("{0}|{1}|{2}|{3}" -f $rows.Count, $rows.Count, $totBytes, $totBytes) -Encoding ASCII
+    Set-Prog $rows.Count $totBytes
     $res = [pscustomobject]@{
         Letra = $Letra; Tipo = $Tipo; Total = $rows.Count; Falhas = $falhas.Count
         Itens = @($falhas | Select-Object -First 200); Fim = (Get-Date).ToString('s')
@@ -825,7 +846,7 @@ $script:VerifBlock = {
 
 function New-EstadoItem([string]$Letra) {
     return [pscustomobject]@{
-        Letra = $Letra; Fase = 'Na fila'; Job = $null; Log = $null; Out = $null; Prog = $null
+        Letra = $Letra; Fase = 'Na fila'; Job = $null; Log = $null; Out = $null; Prog = $null; HashPath = ''
         Livre0 = 0L; Inicio = $null; Resultado = ''; Falhas = $null
         Vel = 0.0; VelBytes = $null; VelTempo = $null
     }
@@ -893,7 +914,7 @@ function Show-Painel($estado, [string]$titulo) {
     Write-Host ("  Progresso geral: {0}%   Mestre: {1}   Jogos: {2}   Destino: {3}   Verificacao: {4}" -f $pctGeral, $Master, (Format-GB $script:TamanhoAtivo), $script:PastaDestino, $Verificar) -ForegroundColor DarkGray
     Write-Host ''
     Write-Host (($linhas | Format-Table -AutoSize | Out-String).TrimEnd())
-    Write-Host '  OK = pode retirar com seguranca (opcao de ejetar ao final)' -ForegroundColor DarkGray
+    Write-Host '  OK = copia concluida. Use ejetar/remover hardware com seguranca antes de tirar.' -ForegroundColor DarkGray
 }
 
 # ----------------------------------------------------------------------------
@@ -904,7 +925,8 @@ function Start-Copia($s) {
     $s.Log = Join-Path $script:LogDir ("gravar_{0}_{1:yyyyMMdd_HHmmss}.log" -f $s.Letra, (Get-Date))
     $s.Out = Join-Path $script:LogDir ("copiar_{0}.json" -f $s.Letra)
     $s.Prog = Join-Path $script:LogDir ("copiar_{0}.progress" -f $s.Letra)
-    Remove-Item -LiteralPath $s.Out, $s.Prog -Force -ErrorAction SilentlyContinue
+    $s.HashPath = Join-Path $script:LogDir ("hashes_{0}.csv" -f $s.Letra)
+    Remove-Item -LiteralPath $s.Out, $s.Prog, $s.HashPath -Force -ErrorAction SilentlyContinue
     $s.Livre0 = (Get-Volume -DriveLetter $s.Letra).SizeRemaining
     $s.Inicio = Get-Date
     $s.Fase = 'Copiando'
@@ -914,8 +936,9 @@ function Start-Copia($s) {
         $s.Resultado = 'simulado'
         return
     }
+    $comHash = ($Verificar -eq 'Completa')
     try {
-        $s.Job = Start-Job -ScriptBlock $script:CopyEngine -ArgumentList $script:ManifestAtivo, $Master, ($s.Letra + ':\'), $s.Prog, $s.Log, $s.Out, $true, @($script:PastaDestino, $(if ($script:SepararCD) { $script:PastaCD } else { '' })) , $script:MaxFileSize
+        $s.Job = Start-Job -ScriptBlock $script:CopyEngine -ArgumentList $script:ManifestAtivo, $Master, ($s.Letra + ':\'), $s.Prog, $s.Log, $s.Out, $true, @($script:PastaDestino, $(if ($script:SepararCD) { $script:PastaCD } else { '' })) , $script:MaxFileSize, $s.HashPath, $comHash
     } catch {
         $s.Fase = 'FALHOU'
         $s.Resultado = $_.Exception.Message
@@ -933,7 +956,7 @@ function Complete-Copia($s) {
         $s.Falhas = [int]$r.Erros
         if ($s.Falhas -eq 0) {
             $s.Resultado = ("{0} copiados" -f $r.Copiados)
-            if ($Verificar -eq 'Nenhuma') { $s.Fase = 'OK' } else { Start-Verificacao $s }
+            if ($Verificar -eq 'Nenhuma') { $s.Fase = 'OK' } else { Start-Verificacao $s -UsarHashes }
         } else {
             $s.Fase = 'FALHOU'
             $s.Resultado = ("{0} erro(s) ao copiar" -f $r.Erros)
@@ -948,7 +971,7 @@ function Complete-Copia($s) {
     Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
 }
 
-function Start-Verificacao($s) {
+function Start-Verificacao($s, [switch]$UsarHashes) {
     $s.Out = Join-Path $script:LogDir ("verificar_{0}.json" -f $s.Letra)
     $s.Prog = Join-Path $script:LogDir ("verificar_{0}.progress" -f $s.Letra)
     Remove-Item -LiteralPath $s.Out, $s.Prog -Force -ErrorAction SilentlyContinue
@@ -957,7 +980,8 @@ function Start-Verificacao($s) {
     $s.VelTempo = $null
     $s.Vel = 0.0
     if (-not $s.Inicio) { $s.Inicio = Get-Date }
-    $s.Job = Start-Job -ScriptBlock $script:VerifBlock -ArgumentList $script:ManifestAtivo, $s.Letra, $Verificar, $s.Out, $s.Prog
+    $hashArg = if ($UsarHashes -and $s.HashPath) { $s.HashPath } else { '' }
+    $s.Job = Start-Job -ScriptBlock $script:VerifBlock -ArgumentList $script:ManifestAtivo, $s.Letra, $Verificar, $s.Out, $s.Prog, $hashArg, $Master
 }
 
 function Complete-Verificacao($s) {
@@ -1031,22 +1055,15 @@ function Invoke-Preparar {
     Write-Host ''
     Write-Host ("  Usando como mestre (nada copiado): {0}" -f $dst) -ForegroundColor Green
 
-    $arquivos = @(Get-ArquivosMestre $dst)
-    if ($arquivos.Count -eq 0) { throw "Nenhum arquivo encontrado em $dst (configuracao nao alterada)" }
+    Write-Host '  Indexando arquivos (rapido; nao le o conteudo dos jogos)...'
+    try { $host.UI.RawUI.WindowTitle = 'Preparando mestre PS2 - indexando arquivos...' } catch { }
+    try { $res = New-Manifesto -Raiz $dst }
+    catch { throw ("{0} (configuracao nao alterada)" -f $_.Exception.Message) }
     $script:Cfg['Master'] = $dst
     Save-Config $script:Cfg
-    $total = 0L
-    foreach ($f in $arquivos) { $total += $f.Length }
-    Write-Host ("  {0} arquivo(s), {1}" -f $arquivos.Count, (Format-GB $total)) -ForegroundColor Gray
+    Write-Host ("  OK: mestre pronto. {0} arquivo(s), {1}. Manifesto: {2}" -f $res.Count, (Format-GB $res.TotalBytes), $script:Manifest) -ForegroundColor Green
 
-    Write-Host '  Gerando manifesto SHA256...'
-    try { $host.UI.RawUI.WindowTitle = 'Preparando mestre PS2 - gerando manifesto...' } catch { }
-    $n = New-Manifesto -Raiz $dst
-    $tamFinal = Get-TamanhoMestre
-    Write-Host ("  OK: mestre pronto. {0} arquivo(s), {1}. Manifesto: {2}" -f $n, (Format-GB $tamFinal), $script:Manifest) -ForegroundColor Green
-
-    $rows = @(Import-Csv -LiteralPath $script:Manifest)
-    $grandes = @($rows | Where-Object { [int64]$_.Length -gt $script:LimiteFAT32 })
+    $grandes = @($res.Itens | Where-Object { [int64]$_.Length -gt $script:LimiteFAT32 })
     if ($grandes.Count -gt 0) {
         Write-Host ''
         Write-Item ("ATENCAO: {0} arquivo(s) tem mais de 4 GB e NAO podem ser gravados em FAT32:" -f $grandes.Count) 'Yellow'
@@ -1092,7 +1109,6 @@ function Invoke-Gravar {
         [void](New-Manifesto -Raiz $Master)
     }
 
-    Test-MestreConsistente
     $mapa = Get-MapaDestino
     $itens = @($mapa.Itens)
     $grandes = @($mapa.Grandes)
@@ -1141,12 +1157,12 @@ function Invoke-Gravar {
             $info = Assert-DestinoSeguro $l
             Assert-FAT32 $info
             [void](Ensure-PastaDestino $l)
-            $falt = Get-Faltante $l
+            $est = Get-EstadoPendrive $l
             $plano += [pscustomobject]@{
                 Info      = $info
-                Faltando  = $falt.Faltando
-                FaltBytes = $falt.Bytes
-                UsadoDVD  = (Get-TamanhoPasta $l)
+                Faltando  = $est.Faltando
+                FaltBytes = $est.Bytes
+                UsadoDVD  = $est.Usado
             }
         } catch {
             $errosPlano += ("{0}: {1}" -f $l, $_.Exception.Message)
@@ -1178,10 +1194,10 @@ function Invoke-Gravar {
 
     if (-not $Forcar -and -not $Simular) {
         Write-Host '  Verificacao apos a gravacao?' -ForegroundColor Cyan
-        Write-Host '   1 - Completa (recomendada: confere SHA256 de cada arquivo, mais lenta)'
+        Write-Host '   1 - Completa (SHA256; le tudo de novo, bem mais lenta)'
         Write-Host '   2 - Rapida (confere apenas o tamanho)'
-        Write-Host '   3 - Nenhuma (mais rapida, menos segura)'
-        $opVer = (Read-Host ("   Opcao [atual: {0}]" -f $Verificar)).Trim()
+        Write-Host '   3 - Nenhuma (mais rapida: copia igual ao Windows)'
+        $opVer = (Read-Host ("   Opcao [Enter = {0}]" -f $Verificar)).Trim()
         if ($opVer -eq '1') { $Verificar = 'Completa' }
         elseif ($opVer -eq '2') { $Verificar = 'Rapida' }
         elseif ($opVer -eq '3') { $Verificar = 'Nenhuma' }
@@ -1206,21 +1222,22 @@ function Invoke-Gravar {
     $fila = New-Object System.Collections.Queue
     foreach ($p in $plano) { $fila.Enqueue($p.Info.Letra) }
     $ultimo = [datetime]::MinValue
+    $ultimoCheck = [datetime]::MinValue
 
     while ($fila.Count -gt 0 -or @($estado | Where-Object { $_.Fase -in @('Copiando', 'Verificando') }).Count -gt 0) {
         while ($fila.Count -gt 0 -and @($estado | Where-Object { $_.Fase -in @('Copiando', 'Verificando') }).Count -lt $Paralelo) {
             $l = [string]$fila.Dequeue()
             Start-Copia ($estado | Where-Object Letra -eq $l)
         }
-        foreach ($s in $estado) {
-            if ($s.Fase -in @('Copiando', 'Verificando')) {
-                $v = Get-Volume -DriveLetter $s.Letra -ErrorAction SilentlyContinue
-                if (-not $v) {
+        if (((Get-Date) - $ultimoCheck).TotalSeconds -ge 5) {
+            foreach ($s in $estado) {
+                if ($s.Fase -in @('Copiando', 'Verificando') -and -not [IO.Directory]::Exists($s.Letra + ':\')) {
                     $s.Fase = 'FALHOU'
                     $s.Resultado = 'pendrive desconectado'
                     if ($s.Job) { Remove-Job -Job $s.Job -Force -ErrorAction SilentlyContinue }
                 }
             }
+            $ultimoCheck = Get-Date
         }
         foreach ($s in $estado) {
             if ($s.Fase -eq 'Copiando' -and $s.Job -and $s.Job.State -in @('Completed', 'Failed', 'Stopped')) { Complete-Copia $s }
@@ -1232,7 +1249,7 @@ function Invoke-Gravar {
             Show-Painel $estado ("GRAVANDO PS2 - {0} copiando, {1} verificando" -f $copiando, $verificando)
             $ultimo = Get-Date
         }
-        Start-Sleep -Milliseconds 800
+        Start-Sleep -Milliseconds 500
     }
     Show-Painel $estado 'GRAVACAO PS2 CONCLUIDA'
 
@@ -1248,7 +1265,8 @@ function Invoke-Gravar {
         if ($Simular) {
             Write-Item ("Simulacao concluida. Pendrives: {0} OK (nao gravou nada)." -f ((@($ok | ForEach-Object { $_.Letra + ':' }) -join ', '))) 'Green'
         } else {
-            Write-Item ("Todos os pendrives foram gravados com a pasta {0} e verificados." -f $script:PastaDestino) 'Green'
+            $txtVer = if ($Verificar -eq 'Nenhuma') { 'sem verificacao extra' } else { "verificacao: $Verificar" }
+            Write-Item ("Todos os pendrives foram gravados com a pasta {0} ({1})." -f $script:PastaDestino, $txtVer) 'Green'
         }
     }
 
@@ -1308,21 +1326,22 @@ function Invoke-Verificar {
     $fila = New-Object System.Collections.Queue
     foreach ($l in $letras) { $fila.Enqueue($l) }
     $ultimo = [datetime]::MinValue
+    $ultimoCheck = [datetime]::MinValue
 
     while ($fila.Count -gt 0 -or @($estado | Where-Object Fase -eq 'Verificando').Count -gt 0) {
         while ($fila.Count -gt 0 -and @($estado | Where-Object Fase -eq 'Verificando').Count -lt $Paralelo) {
             $l = [string]$fila.Dequeue()
             Start-Verificacao ($estado | Where-Object Letra -eq $l)
         }
-        foreach ($s in $estado) {
-            if ($s.Fase -eq 'Verificando') {
-                $v = Get-Volume -DriveLetter $s.Letra -ErrorAction SilentlyContinue
-                if (-not $v) {
+        if (((Get-Date) - $ultimoCheck).TotalSeconds -ge 5) {
+            foreach ($s in $estado) {
+                if ($s.Fase -eq 'Verificando' -and -not [IO.Directory]::Exists($s.Letra + ':\')) {
                     $s.Fase = 'FALHOU'
                     $s.Resultado = 'pendrive desconectado'
                     if ($s.Job) { Remove-Job -Job $s.Job -Force -ErrorAction SilentlyContinue }
                 }
             }
+            $ultimoCheck = Get-Date
         }
         foreach ($s in $estado) {
             if ($s.Fase -eq 'Verificando' -and $s.Job -and $s.Job.State -in @('Completed', 'Failed', 'Stopped')) { Complete-Verificacao $s }
@@ -1331,7 +1350,7 @@ function Invoke-Verificar {
             Show-Painel $estado ("VERIFICANDO PS2 - {0} em andamento" -f @($estado | Where-Object Fase -eq 'Verificando').Count)
             $ultimo = Get-Date
         }
-        Start-Sleep -Milliseconds 800
+        Start-Sleep -Milliseconds 500
     }
     Show-Painel $estado 'VERIFICACAO PS2 CONCLUIDA'
 
@@ -1765,7 +1784,7 @@ function Invoke-Configurar {
     $v = (Read-Host ("  Verificacao [Completa/Rapida/Nenhuma] (atual: {0})" -f $script:Cfg['Verificar'])).Trim()
     if ($v -in @('Completa', 'Rapida', 'Nenhuma')) { $script:Cfg['Verificar'] = $v; $script:Verificar = $v }
 
-    $p = Read-Host ("  Pendrives em paralelo (1 a 8, atual: {0})" -f $script:Cfg['Paralelo'])
+    $p = Read-Host ("  Pendrives ao mesmo tempo (1 = um por vez, 2 a 8 = paralelo; atual: {0})" -f $script:Cfg['Paralelo'])
     $n = 0
     if ([int]::TryParse($p, [ref]$n) -and $n -ge 1 -and $n -le 8) { $script:Cfg['Paralelo'] = [string]$n; $script:Paralelo = $n }
 
@@ -1886,8 +1905,10 @@ function Show-Ajuda {
      Mostra porcentagem, velocidade e tempo que falta. Ao terminar,
      apita e oferece ejetar os pendrives OK.
 
-  PASSO 3 - VERIFICAR (recomendado)
-     A opcao 3 le cada pendrive e compara tamanho + SHA256 com o mestre.
+  PASSO 3 - VERIFICAR (opcional)
+     A opcao 3 le cada pendrive e confere o tamanho; com Verificar=Completa
+     tambem compara o SHA256 com o mestre. Por padrao a gravacao nao
+     verifica (mais rapida, igual a copia do Windows).
 
   PASTA DE DESTINO
      O padrao e DVD (o OPL procura jogos em DVD). Para mudar, use a
@@ -1925,11 +1946,17 @@ function Show-Ajuda {
 
 function Get-ResumoMestre {
     if (-not (Test-Path -LiteralPath $Master)) { return 'NAO CRIADO - use a opcao 1' }
+    if (Test-Path -LiteralPath $script:Manifest) {
+        # Le o manifesto (rapido) em vez de varrer a pasta inteira a cada menu.
+        $sz = 0L
+        $n = 0
+        foreach ($r in (Import-Csv -LiteralPath $script:Manifest)) { $sz += [int64]$r.Length; $n++ }
+        return ("{0} arquivo(s), {1} - manifesto OK" -f $n, (Format-GB $sz))
+    }
     $sz = 0L
     $n = 0
     Get-ChildItem -LiteralPath $Master -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $sz += $_.Length; $n++ }
-    $man = if (Test-Path -LiteralPath $script:Manifest) { 'manifesto OK' } else { 'SEM manifesto (opcao 7)' }
-    return ("{0} arquivo(s), {1} - {2}" -f $n, (Format-GB $sz), $man)
+    return ("{0} arquivo(s), {1} - SEM manifesto (opcao 7)" -f $n, (Format-GB $sz))
 }
 
 function Show-Menu {
@@ -1980,9 +2007,9 @@ function Show-Menu {
                 '7' {
                     if (-not (Test-Path -LiteralPath $Master)) { Write-Item 'Mestre nao existe ainda.' 'Yellow' }
                     else {
-                        Write-Item 'Recriando manifesto (pode demorar)...'
-                        $n = New-Manifesto -Raiz $Master
-                        Write-Item ("OK: {0} arquivo(s) no manifesto." -f $n) 'Green'
+                        Write-Item 'Recriando manifesto (rapido)...'
+                        $r = New-Manifesto -Raiz $Master
+                        Write-Item ("OK: {0} arquivo(s) no manifesto." -f $r.Count) 'Green'
                     }
                 }
                 '8' { Invoke-Configurar }

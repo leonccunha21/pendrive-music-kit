@@ -1,5 +1,18 @@
 # Changelog
 
+## Kit PS2 - 2026-11-29
+
+- **Um pendrive por vez**: `Paralelo=1` agora e o padrao (toda a banda USB para um pendrive so). Se quiser gravar varios juntos, aumente na opcao 8 ou no `config.ini`.
+
+## Kit PS2 - 2026-11-28 (v1.1.0 - mais rapido)
+
+- **Preparar**: o manifesto agora e apenas um indice de nomes e tamanhos (sem SHA256). Preparar uma pasta grande passou de horas para segundos.
+- **Gravacao**: copia com buffer de 8 MB e leitura sequencial (mesmo comportamento de uma copia do Windows), com progresso atualizado por tempo.
+- **Verificacao padrao = Nenhuma**: nao rele os jogos depois de gravar. `Rapida` confere so o tamanho; `Completa` usa o SHA256 calculado durante a copia (sem reler o mestre inteiro antes).
+- **Menos varreduras**: uma unica passada por pendrive para calcular o que falta + espaco usado; removida a conferencia do mestre a cada gravacao.
+- **Menu**: o resumo do mestre usa o manifesto em vez de varrer a pasta a cada tela.
+- **Loop de progresso**: checagem de pendrive desconectado a cada 5 s (menos consultas ao Windows).
+
 ## Kit PS2 - 2026-11-28
 
 - **Preparar**: `Master` so e salvo no `config.ini` depois de validar que a pasta tem arquivos (antes um caminho vazio/invalido era gravado e ficava valendo).

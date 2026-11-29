@@ -12,23 +12,25 @@ COMO USAR (3 PASSOS)
    - O kit reutiliza a pasta mestre ja existente como esta.
 
 2) GRAVAR
-   - Conecte os pendrives/USB HDD (1 a 8 por vez; padrao 4 em paralelo).
+   - Conecte um pendrive/USB HDD por vez (padrao 1; da para usar ate 8 em paralelo na opcao 8).
    - Opcao 2. O kit exige FAT32 (padrao) ou exFAT e copia os jogos para a pasta DVD.
    - Escolha os pendrives (T = todos).
    - Acompanhe porcentagem, velocidade e tempo que falta.
    - Quando aparecer OK, pode retirar (use Remover hardware com seguranca).
 
-3) VERIFICAR (recomendado)
-   - Opcao 3: le cada pendrive e compara tamanho + SHA256 com o mestre.
+3) VERIFICAR (opcional)
+   - Opcao 3: confere o tamanho dos arquivos no pendrive.
+   - Com Verificar=Completa tambem compara SHA256 (bem mais lento).
+   - Padrao: Nenhuma (nao rele os jogos depois de gravar).
 
 O MENU TEM: 1-9, C (checagem PS2/FAT32), A (ajuda), 0 (sair).
 
 O QUE O KIT FAZ
 
-  - Usa um DIRETORIO JA EXISTENTE no PC como pasta mestre; usuario informa onde ela esta; NADA e copiado de pendrive; salva Master=; manifesto SHA256.
+  - Usa um DIRETORIO JA EXISTENTE no PC como pasta mestre; usuario informa onde ela esta; NADA e copiado de pendrive; salva Master=; manifesto rapido (indice de nomes e tamanhos, sem ler os jogos).
   - Grava os jogos em FAT32/MBR para a pasta DESTINO do pendrive.
   - Usa a pasta dentro do pendrive se ja existir; senao, cria (padrao: DVD).
-  - Confere cada pendrive depois da gravacao.
+  - Copia os jogos como o Windows (buffer grande, sequencial) e por padrao NAO rele tudo depois (mais rapido).
   - Testa velocidade e integridade do pendrive (opcao 4).
   - Formata em FAT32/MBR (opcao 5, precisa Administrador).
 
