@@ -1,5 +1,9 @@
 # Changelog
 
+## Kit PS2 - 2026-11-29 (visual moderno no launcher PS2)
+
+- **Launchers `.bat` reformulados** (`ABRIR-KIT-PS2.bat` na raiz e em `PS2/`): cabecalho colorido (cores ANSI quando o terminal suporta VT, com fallback `color 0B` simples), versao do kit lida do motor, grade de informacoes (Kit/Script/Config/Logs/Motor/Sessao/PowerShell/Privilegio), secao `VERIFICACAO RAPIDA` (`[OK]`/`[!]`/`[X]`: PowerShell, motor, `config.ini`, pasta de logs, administrador, cores ANSI), rodape renovado com `[OK]/[X]`, codigo de saida, horario e artefatos de log (`relatorio_*`, `eventos_*.jsonl`, `transcricao_*`, `*.progress`, `*.ok.csv`), mensagens de erro fatais reformatadas e `Pressione qualquer tecla...`. UTF-8 + CRLF, sem dependencias extras; comportamento preservado (`-Modo Menu`, `-NoLogo -NoProfile -ExecutionPolicy Bypass`, criacao de `logs`, `endlocal`, `exit /b` com o codigo do motor).
+
 ## Kit PS2 - 2026-11-29 (retomada mais segura e erro visivel no painel)
 
 - **Retomada/skip por checkpoint anterior**: se arquivo no pendrive tem mesmo tamanho mas data divergiu, `CopyEngine` reaproveita quando `gravar_<letra>_*.ok.csv` anterior marcou o mesmo `Path|Length` como `copiado`/`pulado`. Evita recopiar jogo já gravado; ao pular por checkpoint, tenta corrigir mtime.
