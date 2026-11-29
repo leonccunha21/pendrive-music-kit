@@ -66,7 +66,7 @@ $script:SessionId = ''
 $script:EventLog = ''
 $script:TranscriptPath = ''
 $script:TranscriptStarted = $false
-$script:Version = '1.3.0'
+$script:Version = '1.3.1'
 $script:LimiteFAT32 = 4294967295L
 if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
 
@@ -860,9 +860,9 @@ $script:CopyEngine = {
                     if ($hashWriter) { $sha = [Security.Cryptography.SHA256]::Create() }
                     $fsIn = New-Object IO.FileStream($src, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 4MB, [IO.FileOptions]::SequentialScan)
                     try {
-                        $fsOut = New-Object IO.FileStream($dst, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None, 4MB)
+                        $fsOut = New-Object IO.FileStream($dst, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None, 4MB, [IO.FileOptions]::SequentialScan)
                         try {
-                            # Pre-aloca o tamanho final: menos fragmentacao e falha cedo se faltar espaco.
+                            # Acesso sequencial tambem no destino: dica ao cache do Windows para gravacao linear.\n                            # Pre-aloca o tamanho final: menos fragmentacao e falha cedo se faltar espaco.
                             $fsOut.SetLength($len)
                             $lido = 0L
                             while (($n = $fsIn.Read($buf, 0, $buf.Length)) -gt 0) {
