@@ -66,7 +66,7 @@ $script:SessionId = ''
 $script:EventLog = ''
 $script:TranscriptPath = ''
 $script:TranscriptStarted = $false
-$script:Version = '1.3.1'
+$script:Version = '1.3.2'
 $script:LimiteFAT32 = 4294967295L
 if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
 
@@ -1683,6 +1683,7 @@ function Invoke-Testar {
     Write-Secao 'TESTAR PENDRIVE - velocidade e integridade'
     if ($Drives.Count -gt 0) { $letras = Normalizar-Letras $Drives } else { $letras = Select-Destinos '' }
 
+    # Mesmo buffer interno e dica de acesso sequencial usados pelo motor de copia.
     $bloco = 4MB
     $capacidade = ($Completo -or $TesteCapacidade)
     $mb = if ($TesteMB -gt 0) { $TesteMB } else { 256 }
@@ -1711,7 +1712,7 @@ function Invoke-Testar {
         $gravados = 0
         $erroGravacao = ''
         try {
-            $fs = [IO.File]::Open($arquivo, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            $fs = New-Object IO.FileStream($arquivo, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None, 4MB, [IO.FileOptions]::SequentialScan)
             try {
                 for ($i = 0; $i -lt $chunks; $i++) {
                     $fs.Write($buf, 0, $buf.Length)
@@ -1732,7 +1733,7 @@ function Invoke-Testar {
         $ruins = 0
         $primeiroRuim = -1
         if ($gravados -gt 0) {
-            $fs = [IO.File]::Open($arquivo, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+            $fs = New-Object IO.FileStream($arquivo, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 4MB, [IO.FileOptions]::SequentialScan)
             try {
                 $rd = New-Object byte[] $bloco
                 for ($i = 0; $i -lt $gravados; $i++) {
