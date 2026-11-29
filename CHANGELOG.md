@@ -1,5 +1,32 @@
 # Changelog
 
+## Kit PS2 - 2026-11-29 (progresso total e por jogo no painel)
+
+- **Painel mostra `Total %` e `Jogo %`**: `Total %` = progresso de todos os jogos do pendrive; `Jogo %` = progresso do jogo atual. Evita sensação de travado quando um jogo grande demora. Header deixa explícito `(todos os jogos)`.
+- **`.progress` estendido para 11 campos** (compatível com 4/9): adiciona `JogoBytes|JogoTotal` no final. `Read-Progresso` aceita formatos antigos; `CopyEngine` reporta bytes lidos no jogo atual; `VerifBlock` reporta progresso do hash por jogo.
+- `Write-KitLog` `PROGRESSO` inclui `Total %` e `Jogo %` por pendrive.
+
+## Kit PS2 - 2026-11-29 (menos overhead de buffer no Copiando)
+
+- `CopyEngine` PS2 usa buffer principal `16 MB` (antes `8 MB`) e `FileStream` de entrada/saida `4 MB` (antes `1 MB`). `SetLength`, copia sequencial, `Set-Prog`, checkpoint `.ok.csv`, `.progress`, `Verificar=Nenhuma`, `Pulados`/retomada, `Start-Job` por pendrive mantidos. Sem alegacao de ganho real sem medir pendrive/mestre; bottleneck `FAT32`/USB e mestre continuam.
+
+## Kit PS2 - 2026-11-29 (log para analise durante ou depois)
+
+- **Log JSONL por sessao**: `PS2\logs\eventos_<data>_<hora>_<PID>.jsonl`, uma linha JSON por evento (`time`, `session`, `event`, `data`), UTF-8. Registra `SESSAO_INICIO`, `MENU_OPCAO`, `GRAVAR_INICIO`, `PENDRIVES_SELECIONADOS`, `MANIFESTO_ATIVO`, `COPIA_INICIO`, `COPIA_FIM`, `VERIFICACAO_INICIO`, `VERIFICACAO_FIM`, `PROGRESSO` a cada 5 s, `GRAVAR_FIM`, `ERRO`, `ERRO_MENU`, `SESSAO_FIM`, alem de `ITEM`/`SECAO`. `PROGRESSO` inclui `Jogo atual`, `Jogos gravados`, `Faltando`, `Falhas`, `MB/s`, `Falta`, `Obs`.
+- **Transcricao completa**: `PS2\logs\transcricao_<data>_<hora>_<PID>.txt` via `Start-Transcript`; `Stop-Transcript` no `finally`. `-UseMinimalHeader` nao e usado para funcionar no Windows PowerShell 5.1.
+- **Checkpoints/progresso existentes mantidos**: `*.progress`, `*.ok.csv`, `copiar_*.json`, `verificar_*.json`, `gravar_*.log`, `hashes_*.csv`, `relatorio_*.txt`. `.bat` mostra onde ficam.
+- Launchers `.bat` criam `logs` e mostram `eventos_*.jsonl`, `transcricao_*.txt`, `*.progress`, `*.ok.csv`.
+- `Write-KitLog` usado para nao sobrescrever cmdlet embutido `Write-Log`.
+
+## Kit PS2 - 2026-11-29 (progresso detalhado durante gravacao)
+
+- **Painel `GRAVANDO PS2`**: por pendrive agora mostra `Jogo atual`, `Jogos gravados`, `Faltando` e `Falhas`, alem de `Fase`, `%`, `MB/s`, `Tempo`, `Falta`, `Obs`; cabecalho mostra `Jogos total`. `Jogos gravados` conta arquivos copiados + ja existentes; `Faltando` = total menos gravados; `Falhas` = erros.
+- **`.progress` compativel**: `CopyEngine` e `VerifBlock` mantem os 4 campos antigos e acrescentam `FeitoItens|TotalItens|Atual|Gravados|Falhas` opcionais; `Read-Progresso` aceita arquivos com 4 ou 9 campos. Nao altera a motor de copia; so enriquece o relatorio em tempo real.
+
+## Kit PS2 - 2026-11-29 (.bat PS2 mais informativo)
+
+- **Launcher PS2 `.bat`**: `ABRIR-KIT-PS2.bat` e `PS2/ABRIR-KIT-PS2.bat` agora limpam a tela, usam `setlocal`, `chcp 65001`, cor e titulo, mostram `Kit`, `Script`, `Config`, `Logs`, `Motor`, verificam `powershell.exe`, `DuplicarPendrivePS2.ps1`, `-NoLogo`, propagam o codigo de saida real, pausam em erro e exibem no fim `Codigo de saida`, `Logs`, `Config` e `Ultimo relatorio`. Nao altera a logica de gravacao/verificacao.
+
 ## Kit PS2 - 2026-11-29 (v1.3.0 - USBExtreme automatico experimental)
 
 - **Conversor USBExtreme incluso** `PS2/ConverterUSBExtreme.ps1` (para OPL em FAT32 + ISOs >4GB). Gera `ul.cfg` + `ul.*` com formato lido no codigo-fonte do Open PS2 Loader: registro 64 bytes (name[32]|"ul."|startup[12]|parts|media=0x14|0x08...), `CRC32 USBA_crc32` (porte exato), `startup` de `SYSTEM.CNF` (BOOT2/BOOT ISO9660), partes `ul.<CRC>.<startup>.<NN>` na raiz, cada parte <4GB, contiguas; so `.iso` (nao `.zso`); partes=`ceil(len/(4GB-2048))`. **EXPERIMENTAL: nao validado num PS2/OPL real; teste UM jogo.** Saida funciona com `UsbExtreme=Sim`.

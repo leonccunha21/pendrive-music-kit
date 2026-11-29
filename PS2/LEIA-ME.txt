@@ -15,7 +15,8 @@ COMO USAR (3 PASSOS)
    - Conecte um pendrive/USB HDD por vez (padrao 1; da para usar ate 8 em paralelo na opcao 8).
    - Opcao 2. O kit exige FAT32 (padrao) ou exFAT e copia os jogos para a pasta DVD.
    - Escolha os pendrives (T = todos).
-   - Acompanhe porcentagem, velocidade e tempo que falta.
+   - Acompanhe Total % (todos os jogos) e Jogo % (jogo atual), velocidade,
+     tempo que falta, jogos gravados, faltando e falhas.
    - Quando aparecer OK, pode retirar (use Remover hardware com seguranca).
 
 3) VERIFICAR (opcional)
@@ -106,6 +107,11 @@ DICAS
 SE ALGO DER ERRADO
 
   - Veja a pasta logs\ e o relatorio mais recente (relatorio_*.txt).
+  - Sistema de log para analise durante ou depois:
+    eventos_*.jsonl = uma linha JSON por evento (progresso a cada 5 s; Total %; Jogo %; jogo atual; gravados; faltando; falhas; erros)
+    transcricao_*.txt = transcricao completa do console (Start-Transcript/Stop-Transcript)
+    *.progress = progresso em tempo real; *.ok.csv = checkpoint arquivo por arquivo
+    copiar_*.json / verificar_*.json = resultado; gravar_*.log = log por pendrive; hashes_*.csv = SHA256
   - O DIAGNOSTICO-PS2.bat mostra versao, discos, antivirus e erros recentes.
 
 SOMENTE ISO/ZSO

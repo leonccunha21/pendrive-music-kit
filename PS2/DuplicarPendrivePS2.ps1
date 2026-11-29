@@ -60,7 +60,12 @@ $script:Manifest = Join-Path $script:Root 'manifest.csv'
 $script:ListaOrigem = Join-Path $script:Root 'lista_origem.csv'
 $script:ManifestAtivo = ''
 $script:TamanhoAtivo = 0L
+$script:TotalJogos = 0
 $script:Falhas = 0
+$script:SessionId = ''
+$script:EventLog = ''
+$script:TranscriptPath = ''
+$script:TranscriptStarted = $false
 $script:Version = '1.3.0'
 $script:LimiteFAT32 = 4294967295L
 if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
@@ -97,14 +102,33 @@ function Disable-SemSuspensao {
 #  Texto, formatacao e nomes
 # ----------------------------------------------------------------------------
 
+function Write-KitLog([string]$Evento, [hashtable]$Dados = @{}) {
+    if (-not $script:EventLog) { return }
+    try {
+        $obj = [ordered]@{
+            time = (Get-Date).ToString('o')
+            session = $script:SessionId
+            event = $Evento
+            data = $Dados
+        }
+        $line = $obj | ConvertTo-Json -Depth 10 -Compress
+        $enc = New-Object System.Text.UTF8Encoding($false)
+        [IO.File]::AppendAllText($script:EventLog, $line + [Environment]::NewLine, $enc)
+    } catch { }
+}
+
 function Write-Secao([string]$t) {
     Write-Host ''
     Write-Host ('=' * 72) -ForegroundColor DarkCyan
     Write-Host (" " + $t) -ForegroundColor Cyan
     Write-Host ('=' * 72) -ForegroundColor DarkCyan
+    Write-KitLog 'SECAO' @{ Titulo = $t }
 }
 
-function Write-Item([string]$t, [string]$cor = 'Gray') { Write-Host ("  " + $t) -ForegroundColor $cor }
+function Write-Item([string]$t, [string]$cor = 'Gray') {
+    Write-Host ("  " + $t) -ForegroundColor $cor
+    Write-KitLog 'ITEM' @{ Texto = $t; Cor = $cor }
+}
 
 function Format-GB([double]$bytes) {
     if ([math]::Abs($bytes) -ge 1GB) { return ('{0:N2} GB' -f ($bytes / 1GB)) }
@@ -259,6 +283,26 @@ if ($Paralelo -le 0) {
 }
 if ($Paralelo -gt 8) { $Paralelo = 8 }
 if (-not (Test-Path -LiteralPath $script:ConfigPath)) { Save-Config $script:Cfg }
+
+$script:SessionId = '{0}_{1}' -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $PID
+$script:EventLog = Join-Path $script:LogDir ("eventos_{0}.jsonl" -f $script:SessionId)
+$script:TranscriptPath = Join-Path $script:LogDir ("transcricao_{0}.txt" -f $script:SessionId)
+try {
+    Start-Transcript -Path $script:TranscriptPath -Append -Force -IncludeInvocationHeader | Out-Null
+    $script:TranscriptStarted = $true
+} catch {
+    $script:TranscriptStarted = $false
+    Write-KitLog 'TRANSCRICAO_ERRO' @{ Mensagem = $_.Exception.Message; Tipo = $_.Exception.GetType().FullName; Path = $script:TranscriptPath }
+}
+Write-KitLog 'SESSAO_INICIO' @{
+    Modo = $Modo; Master = $Master; PastaDestino = $script:PastaDestino
+    Verificar = $Verificar; Paralelo = $Paralelo; SistemaArquivos = $script:SistemaArquivos
+    SepararCD = $script:SepararCD; UsbExtreme = $script:UsbExtreme; SomenteISO = $script:SomenteISO
+    LogDir = $script:LogDir; EventLog = $script:EventLog; Transcript = $script:TranscriptPath
+}
+if ($script:TranscriptStarted) { Write-KitLog 'TRANSCRICAO' @{ Path = $script:TranscriptPath } }
+Write-Item ("Log JSONL : " + $script:EventLog) 'DarkGray'
+if ($script:TranscriptStarted) { Write-Item ("Transcricao: " + $script:TranscriptPath) 'DarkGray' }
 
 # ----------------------------------------------------------------------------
 #  Unidades e selecao
@@ -595,6 +639,7 @@ function Save-ManifestoAtivo($itens, [string]$caminho) {
     @($itens) | Export-Csv -LiteralPath $caminho -NoTypeInformation -Encoding UTF8
     $script:ManifestAtivo = $caminho
     $script:TamanhoAtivo = Get-TamanhoItens $itens
+    $script:TotalJogos = @($itens).Count
 }
 
 function Get-TamanhoItens($itens) {
@@ -662,6 +707,8 @@ $script:CopyEngine = {
     $copiados = 0
     $pulados = 0
     $feito = 0L
+    $feitoItens = 0
+    $totalItens = $rows.Count
 
     if ($Mirror) {
         $esperados = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -691,11 +738,16 @@ $script:CopyEngine = {
         }
     }
 
-    function Set-Prog([int64]$valor) {
-        try { [IO.File]::WriteAllText($ProgPath, ("{0}|{1}|{0}|{1}" -f $valor, $total)) } catch { }
+    function Set-Prog([int64]$valor, [string]$atual = '', [int64]$jogoBytes = -1, [int64]$jogoTotal = -1) {
+        try {
+            [IO.File]::WriteAllText(
+                $ProgPath,
+                ("{0}|{1}|{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}" -f $valor, $total, $feitoItens, $totalItens, $atual, ($copiados + $pulados), $erros.Count, $jogoBytes, $jogoTotal)
+            )
+        } catch { }
     }
 
-    $bufSize = 8MB
+    $bufSize = 16MB
     $buf = New-Object byte[] $bufSize
     $scratch = New-Object byte[] $bufSize
     $cron = [Diagnostics.Stopwatch]::StartNew()
@@ -716,7 +768,7 @@ $script:CopyEngine = {
         $ck.WriteLine('Hora|Status|Path|Length')
     } catch { $ck = $null }
 
-    Set-Prog 0
+    Set-Prog 0 '' 0 0
     $ultimoPai = ''
     $tentativasMax = 3
     foreach ($r in $rows) {
@@ -728,6 +780,8 @@ $script:CopyEngine = {
         if ($MaxFileSize -gt 0 -and $len -gt $MaxFileSize) {
             $erros.Add(("{0}: {1:N2} GB - maior que o limite de 4 GB do FAT32" -f $r.Path, ($len / 1GB)))
             $feito += $len
+            $feitoItens++
+            Set-Prog $feito ([string]$r.Path) $len $len
             continue
         }
         $origemRel = [string]$r.Path
@@ -751,6 +805,7 @@ $script:CopyEngine = {
         if ($ok) {
             $pulados++
             $feito += $len
+            $feitoItens++
             if ($ck) { try { $ck.WriteLine(("{0}|pulado|{1}|{2}" -f (Get-Date).ToString('s'), $r.Path, $len)) } catch { } }
             if ($hashWriter -and $modoHash -eq 'Completa') {
                 try {
@@ -769,9 +824,9 @@ $script:CopyEngine = {
                         $ultimoPai = $pai
                     }
                     if ($hashWriter) { $sha = [Security.Cryptography.SHA256]::Create() }
-                    $fsIn = New-Object IO.FileStream($src, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 1MB, [IO.FileOptions]::SequentialScan)
+                    $fsIn = New-Object IO.FileStream($src, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 4MB, [IO.FileOptions]::SequentialScan)
                     try {
-                        $fsOut = New-Object IO.FileStream($dst, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None, 1MB)
+                        $fsOut = New-Object IO.FileStream($dst, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None, 4MB)
                         try {
                             # Pre-aloca o tamanho final: menos fragmentacao e falha cedo se faltar espaco.
                             $fsOut.SetLength($len)
@@ -781,7 +836,7 @@ $script:CopyEngine = {
                                 if ($sha) { [void]$sha.TransformBlock($buf, 0, $n, $scratch, 0) }
                                 $lido += $n
                                 if ($cron.ElapsedMilliseconds -ge 1000) {
-                                    Set-Prog ($feito + $lido)
+                                    Set-Prog ($feito + $lido) ([string]$r.Path) $lido $len
                                     $cron.Restart()
                                 }
                             }
@@ -817,13 +872,14 @@ $script:CopyEngine = {
                 try { $ck.WriteLine(("{0}|copiado|{1}|{2}" -f (Get-Date).ToString('s'), $r.Path, $len)) } catch { }
             }
             $feito += $len
+            $feitoItens++
         }
-        Set-Prog $feito
+        Set-Prog $feito ([string]$r.Path) $len $len
         if ($erros.Count -ge 1000) { break }
     }
     if ($ck) { try { $ck.Dispose() } catch { } }
     if ($hashWriter) { try { $hashWriter.Dispose() } catch { } }
-    Set-Prog $feito
+    Set-Prog $feito '' 0 0
 
     $res = [pscustomobject]@{
         Destino = $raiz; Total = $rows.Count; Copiados = $copiados; Pulados = $pulados
@@ -856,8 +912,13 @@ $script:VerifBlock = {
         }
     }
 
-    function Set-Prog([int64]$atual, [int64]$bytesOk) {
-        try { [IO.File]::WriteAllText($ProgPath, ("{0}|{1}|{2}|{3}" -f $atual, $rows.Count, $bytesOk, $totBytes)) } catch { }
+    function Set-Prog([int64]$atual, [int64]$bytesOk, [string]$jogoAtual = '', [int64]$gravados = 0, [int64]$falhas = 0, [int64]$jogoBytes = -1, [int64]$jogoTotal = -1) {
+        try {
+            [IO.File]::WriteAllText(
+                $ProgPath,
+                ("{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}" -f $atual, $rows.Count, $bytesOk, $totBytes, $atual, $rows.Count, $jogoAtual, $gravados, $falhas, $jogoBytes, $jogoTotal)
+            )
+        } catch { }
     }
 
     $buf = New-Object byte[] (8MB)
@@ -887,9 +948,11 @@ $script:VerifBlock = {
                     try {
                         $fs = New-Object IO.FileStream($caminho, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 1MB, [IO.FileOptions]::SequentialScan)
                         try {
+                            $lidoHash = 0L
                             while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
                                 [void]$sha.TransformBlock($buf, 0, $n, $outBuf, 0)
-                                if ($cron.ElapsedMilliseconds -ge 1000) { Set-Prog $i ($bytes + $len); $cron.Restart() }
+                                $lidoHash += $n
+                                if ($cron.ElapsedMilliseconds -ge 1000) { Set-Prog $i ($bytes + $lidoHash) ([string]$r.Path) $rows.Count $falhas.Count $lidoHash $len; $cron.Restart() }
                             }
                             [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
                         } finally { $fs.Dispose() }
@@ -902,9 +965,9 @@ $script:VerifBlock = {
         }
         if ($motivo) { $falhas.Add([pscustomobject]@{ Path = $r.Path; Motivo = $motivo }) }
         else { $bytes += $len }
-        Set-Prog $i $bytes
+        Set-Prog $i $bytes ([string]$r.Path) $rows.Count $falhas.Count $len $len
     }
-    Set-Prog $rows.Count $totBytes
+    Set-Prog $rows.Count $totBytes '' $rows.Count $falhas.Count 0 0
     $res = [pscustomobject]@{
         Letra = $Letra; Tipo = $Tipo; Total = $rows.Count; Falhas = $falhas.Count
         Itens = @($falhas | Select-Object -First 200); Fim = (Get-Date).ToString('s')
@@ -930,20 +993,43 @@ function Read-Progresso($s) {
     if (-not (Test-Path -LiteralPath $s.Prog)) { return $null }
     $p = (Get-Content -LiteralPath $s.Prog -ErrorAction SilentlyContinue) -split '\|'
     if ($p.Count -lt 4) { return $null }
+    $feitoItens = $null
+    $totalItens = $null
+    $atual = ''
+    $gravados = $null
+    $falhas = $null
+    $jogoBytes = $null
+    $jogoTotal = $null
+    if ($p.Count -gt 4) { $feitoItens = [int64]$p[4] }
+    if ($p.Count -gt 5) { $totalItens = [int64]$p[5] }
+    if ($p.Count -gt 6) { $atual = [string]$p[6] }
+    if ($p.Count -gt 7) { $gravados = [int64]$p[7] }
+    if ($p.Count -gt 8) { $falhas = [int64]$p[8] }
+    if ($p.Count -gt 9) { $jogoBytes = [int64]$p[9] }
+    if ($p.Count -gt 10) { $jogoTotal = [int64]$p[10] }
     return [pscustomobject]@{
         Feito = [int64]$p[0]; Total = [int64]$p[1]; Bytes = [int64]$p[2]; TotalBytes = [int64]$p[3]
+        FeitoItens = $feitoItens; TotalItens = $totalItens; Atual = $atual
+        Gravados = $gravados; Falhas = $falhas
+        JogoBytes = $jogoBytes; JogoTotal = $jogoTotal
     }
 }
 
 function Show-Painel($estado, [string]$titulo) {
     $linhas = @()
     $somaPct = 0
+    $jogosTotalPadrao = if ($script:TotalJogos -gt 0) { $script:TotalJogos } else { 0 }
     foreach ($s in ($estado | Sort-Object Letra)) {
         $pct = 0
+        $pctJogo = '--'
         $vel = 0.0
         $falta = '--'
+        $pr = Read-Progresso $s
+        $jogosTotal = if ($pr -and $null -ne $pr.TotalItens -and $pr.TotalItens -gt 0) { [int]$pr.TotalItens } else { $jogosTotalPadrao }
+        $jogosGravados = 0
+        $jogosFalhas = 0
+        $jogoAtual = '--'
         if ($s.Fase -in @('Copiando', 'Verificando')) {
-            $pr = Read-Progresso $s
             if ($pr -and $pr.Total -gt 0) {
                 $pct = [math]::Round(($pr.Feito / $pr.Total) * 100, 0)
                 $agora = Get-Date
@@ -963,18 +1049,34 @@ function Show-Painel($estado, [string]$titulo) {
                 if ($vel -gt 0.1 -and $pr.TotalBytes -gt $pr.Bytes) { $falta = Format-Tempo ((($pr.TotalBytes - $pr.Bytes) / 1MB) / $vel) }
             }
             if ($pct -lt 0) { $pct = 0 }
-        } elseif ($s.Fase -eq 'OK' -or $s.Fase -eq 'FALHOU') { $pct = 100 }
+            if ($pr -and $null -ne $pr.JogoTotal -and $pr.JogoTotal -gt 0 -and $null -ne $pr.JogoBytes -and $pr.JogoBytes -ge 0) {
+                $pctJogo = [int][math]::Min(100, [math]::Round(($pr.JogoBytes / $pr.JogoTotal) * 100, 0))
+            }
+        } elseif ($s.Fase -eq 'OK' -or $s.Fase -eq 'FALHOU') { $pct = 100; $pctJogo = 100 }
+
+        if ($s.Fase -eq 'OK') { $jogosGravados = $jogosTotal }
+        if ($pr -and $null -ne $pr.Gravados) { $jogosGravados = [int]$pr.Gravados }
+        if ($pr -and $null -ne $pr.Falhas) { $jogosFalhas = [int]$pr.Falhas }
+        if ($null -ne $s.Falhas) { $jogosFalhas = [int]$s.Falhas }
+        if ($s.Fase -eq 'FALHOU' -and $jogosFalhas -le 0) { $jogosFalhas = 1 }
+        if ($pr -and $pr.Atual) { $jogoAtual = [string]$pr.Atual }
+        $jogosFaltando = [math]::Max(0, $jogosTotal - $jogosGravados)
         $somaPct += $pct
 
         $t = if ($s.Inicio) { (Get-Date) - $s.Inicio } else { [timespan]::Zero }
         $linhas += [pscustomobject]@{
-            Pendrive = "$($s.Letra):"
-            Fase     = $s.Fase
-            '%'      = $pct
-            'MB/s'   = [math]::Round($vel, 1)
-            Tempo    = ('{0:hh\:mm\:ss}' -f $t)
-            Falta    = $falta
-            Obs      = $s.Resultado
+            Pendrive         = "$($s.Letra):"
+            Fase             = $s.Fase
+            'Total %'        = $pct
+            'Jogo %'         = $pctJogo
+            'Jogo atual'     = $jogoAtual
+            'Jogos gravados' = $jogosGravados
+            Faltando         = $jogosFaltando
+            Falhas           = $jogosFalhas
+            'MB/s'           = [math]::Round($vel, 1)
+            Tempo            = ('{0:hh\:mm\:ss}' -f $t)
+            Falta            = $falta
+            Obs              = $s.Resultado
         }
     }
 
@@ -984,10 +1086,16 @@ function Show-Painel($estado, [string]$titulo) {
     try { $host.UI.RawUI.WindowTitle = $tituloJanela } catch { }
     Write-Host ''
     Write-Host ("  " + $titulo) -ForegroundColor Cyan
-    Write-Host ("  Progresso geral: {0}%   Mestre: {1}   Jogos: {2}   Destino: {3}   Verificacao: {4}" -f $pctGeral, $Master, (Format-GB $script:TamanhoAtivo), $script:PastaDestino, $Verificar) -ForegroundColor DarkGray
+    Write-Host ("  Progresso geral: {0}% (todos os jogos)   Mestre: {1}   Jogos total: {2} ({3})   Destino: {4}   Verificacao: {5}" -f $pctGeral, $Master, $jogosTotalPadrao, (Format-GB $script:TamanhoAtivo), $script:PastaDestino, $Verificar) -ForegroundColor DarkGray
+    Write-Host '  Por pendrive: Total % = todos os jogos; Jogo % = jogo atual. Jogos gravados = copiados/ja existentes; Faltando = total menos gravados; Falhas = erros.' -ForegroundColor DarkGray
     Write-Host ''
     Write-Host (($linhas | Format-Table -AutoSize | Out-String).TrimEnd())
     Write-Host '  OK = copia concluida. Use ejetar/remover hardware com seguranca antes de tirar.' -ForegroundColor DarkGray
+    Write-KitLog 'PROGRESSO' @{
+        Titulo = $titulo; ProgressoGeral = $pctGeral; JogosTotal = $jogosTotalPadrao
+        Mestre = $Master; Destino = $script:PastaDestino; Verificacao = $Verificar
+        Pendrives = @($linhas)
+    }
 }
 
 # ----------------------------------------------------------------------------
@@ -1003,6 +1111,11 @@ function Start-Copia($s) {
     $s.Livre0 = (Get-Volume -DriveLetter $s.Letra).SizeRemaining
     $s.Inicio = Get-Date
     $s.Fase = 'Copiando'
+    Write-KitLog 'COPIA_INICIO' @{
+        Pendrive = $s.Letra; Manifesto = $script:ManifestAtivo; Master = $Master
+        Destino = (Get-PastaDestinoPendrive $s.Letra); Progress = $s.Prog; Log = $s.Log
+        Out = $s.Out; HashPath = $s.HashPath; Verificar = $Verificar; Simular = $Simular
+    }
     if ($Simular) {
         Write-Item ("[simulado] copiar {0} -> {1}" -f $Master, (Get-PastaDestinoPendrive $s.Letra)) 'Yellow'
         $s.Fase = 'OK'
@@ -1015,6 +1128,7 @@ function Start-Copia($s) {
     } catch {
         $s.Fase = 'FALHOU'
         $s.Resultado = $_.Exception.Message
+        Write-KitLog 'COPIA_ERRO' @{ Pendrive = $s.Letra; Mensagem = $s.Resultado }
     }
 }
 
@@ -1041,6 +1155,13 @@ function Complete-Copia($s) {
             $s.Resultado = 'falha na copia: ' + $job.ChildJobs[0].Error[0].ToString()
         }
     }
+    Write-KitLog 'COPIA_FIM' @{
+        Pendrive = $s.Letra; Fase = $s.Fase; Resultado = $s.Resultado; Falhas = $s.Falhas
+        JobState = $job.State; Copiados = $(if ($r) { $r.Copiados } else { $null })
+        Pulados = $(if ($r) { $r.Pulados } else { $null }); Apagados = $(if ($r) { $r.Apagados } else { $null })
+        Erros = $(if ($r) { $r.Erros } else { $null }); Itens = $(if ($r) { @($r.Itens) } else { @() })
+        Log = $s.Log; Out = $s.Out; Progress = $s.Prog
+    }
     Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
 }
 
@@ -1054,6 +1175,10 @@ function Start-Verificacao($s, [switch]$UsarHashes) {
     $s.Vel = 0.0
     if (-not $s.Inicio) { $s.Inicio = Get-Date }
     $hashArg = if ($UsarHashes -and $s.HashPath) { $s.HashPath } else { '' }
+    Write-KitLog 'VERIFICACAO_INICIO' @{
+        Pendrive = $s.Letra; Tipo = $Verificar; Manifesto = $script:ManifestAtivo
+        Progress = $s.Prog; Out = $s.Out; HashPath = $hashArg; Master = $Master; UsarHashes = $UsarHashes.IsPresent
+    }
     $s.Job = Start-Job -ScriptBlock $script:VerifBlock -ArgumentList $script:ManifestAtivo, $s.Letra, $Verificar, $s.Out, $s.Prog, $hashArg, $Master
 }
 
@@ -1076,6 +1201,11 @@ function Complete-Verificacao($s) {
     } else {
         $s.Fase = 'FALHOU'
         $s.Resultado = 'falha na verificacao'
+    }
+    Write-KitLog 'VERIFICACAO_FIM' @{
+        Pendrive = $s.Letra; Fase = $s.Fase; Resultado = $s.Resultado; Falhas = $s.Falhas
+        JobState = $job.State; Total = $(if ($r) { $r.Total } else { $null })
+        Itens = $(if ($r) { @($r.Itens) } else { @() }); Out = $s.Out; Progress = $s.Prog
     }
     Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
 }
@@ -1216,10 +1346,17 @@ function Invoke-Gravar {
 
     $manifestoGravacao = Join-Path $script:LogDir 'manifest_destino.csv'
     Save-ManifestoAtivo $itens $manifestoGravacao
+    Write-KitLog 'GRAVAR_INICIO' @{
+        Master = $Master; Manifesto = $script:ManifestAtivo; Destino = $script:PastaDestino
+        Jogos = $qtd; Tamanho = $tamTotal; Ignorados = $ignorados.Count; Grandes = $grandes.Count
+        Verificar = $Verificar; Paralelo = $Paralelo; SistemaArquivos = $script:SistemaArquivos; Simular = $Simular.IsPresent
+    }
+    Write-KitLog 'MANIFESTO_ATIVO' @{ Path = $script:ManifestAtivo; Jogos = $script:TotalJogos; Tamanho = $script:TamanhoAtivo }
 
     $origemLetra = ''
     if ($Origem) { $origemLetra = $Origem.Trim().TrimEnd(':','\').ToUpper() }
     if ($Drives.Count -gt 0) { $letras = Normalizar-Letras $Drives } else { $letras = Select-Destinos $origemLetra }
+    Write-KitLog 'PENDRIVES_SELECIONADOS' @{ Pendrives = @($letras); Origem = $origemLetra; Solicitados = @($Drives) }
 
     Write-Host ''
     $plano = @()
@@ -1360,6 +1497,13 @@ function Invoke-Gravar {
     foreach ($s in ($estado | Sort-Object Letra)) { $linhasRel += ("{0}: {1} - {2}" -f $s.Letra, $s.Fase, $s.Resultado) }
     Set-Content -LiteralPath $rel -Value $linhasRel -Encoding UTF8
     Write-Item ("Relatorio: " + $rel) 'DarkGray'
+    Write-Item ("Eventos JSONL: " + $script:EventLog) 'DarkGray'
+    Write-Item ("Transcricao  : " + $script:TranscriptPath) 'DarkGray'
+    Write-KitLog 'GRAVAR_FIM' @{
+        OK = $ok.Count; Falhas = $ruins.Count; PendrivesOK = @($ok | ForEach-Object { $_.Letra })
+        PendrivesRuins = @($ruins | ForEach-Object { [pscustomobject]@{ Letra = $_.Letra; Fase = $_.Fase; Resultado = $_.Resultado; Falhas = $_.Falhas } })
+        Relatorio = $rel; EventLog = $script:EventLog; Transcript = $script:TranscriptPath
+    }
 
     try { $host.UI.RawUI.WindowTitle = "Concluido - $($ok.Count) OK, $($ruins.Count) falha(s)" } catch { }
     Invoke-BeepFim ($ruins.Count -eq 0)
@@ -2095,6 +2239,7 @@ function Show-Menu {
         Write-Host '   0 - Sair'
         Write-Host ''
         $op = (Read-Host '   Opcao').Trim().ToUpper()
+        Write-KitLog 'MENU_OPCAO' @{ Opcao = $op }
 
         try {
             switch ($op) {
@@ -2129,6 +2274,7 @@ function Show-Menu {
         } catch {
             Write-Host ''
             Write-Item ("ERRO: " + $_.Exception.Message) 'Red'
+            Write-KitLog 'ERRO_MENU' @{ Mensagem = $_.Exception.Message; Tipo = $_.Exception.GetType().FullName; ScriptStackTrace = $_.ScriptStackTrace }
             $script:Falhas++
         }
 
@@ -2157,7 +2303,14 @@ try {
 } catch {
     Write-Host ''
     Write-Host ("ERRO: " + $_.Exception.Message) -ForegroundColor Red
-    exit 1
+    Write-KitLog 'ERRO' @{ Mensagem = $_.Exception.Message; Tipo = $_.Exception.GetType().FullName; ScriptStackTrace = $_.ScriptStackTrace }
+    $script:Falhas++
+} finally {
+    Write-KitLog 'SESSAO_FIM' @{ Falhas = $script:Falhas; EventLog = $script:EventLog; Transcript = $script:TranscriptPath }
+    if ($script:TranscriptStarted) {
+        try { Stop-Transcript | Out-Null } catch { }
+        $script:TranscriptStarted = $false
+    }
 }
 if ($script:Falhas -gt 0) { exit 1 }
 
