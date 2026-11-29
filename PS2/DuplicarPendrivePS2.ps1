@@ -22,6 +22,8 @@
     .\DuplicarPendrivePS2.ps1 -Modo Preparar -Master D:\JogosPS2
     .\DuplicarPendrivePS2.ps1 -Modo Gravar -Drives F,G,H -Paralelo 1 -Verificar Nenhuma
     .\DuplicarPendrivePS2.ps1 -Modo Gravar -PastaDestino DVD
+    .\DuplicarPendrivePS2.ps1 -Modo Gravar -Drives F -Espelhar Nao  (padrao: mantem extras)
+    .\DuplicarPendrivePS2.ps1 -Modo Gravar -Drives F -Espelhar Sim  (pede APAGAR)
     .\DuplicarPendrivePS2.ps1 -Modo Verificar -Drives F,G
     .\DuplicarPendrivePS2.ps1 -Modo Testar -Drives F -TesteMB 256
     .\DuplicarPendrivePS2.ps1 -Modo Formatar -Drives F,G      (como Administrador)
