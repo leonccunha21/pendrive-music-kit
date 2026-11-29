@@ -66,7 +66,7 @@ $script:SessionId = ''
 $script:EventLog = ''
 $script:TranscriptPath = ''
 $script:TranscriptStarted = $false
-$script:Version = '1.3.2'
+$script:Version = '1.3.3'
 $script:LimiteFAT32 = 4294967295L
 if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
 
@@ -710,33 +710,9 @@ $script:CopyEngine = {
     $feitoItens = 0
     $totalItens = $rows.Count
 
-    if ($Mirror) {
-        $esperados = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        foreach ($r in $rows) { [void]$esperados.Add([string]$r.Path) }
-        $scopes = @($MirrorScope | Where-Object { $_ })
-        if ($scopes.Count -eq 0) { $scopes = @('') }
-        foreach ($scope in $scopes) {
-            $varredura = $raiz
-            if ($scope) { $varredura = Join-Path $raiz $scope }
-            if (-not (Test-Path -LiteralPath $varredura)) { continue }
-            foreach ($f in @(Get-ChildItem -LiteralPath $varredura -Recurse -File -Force -ErrorAction SilentlyContinue)) {
-                $rel = $f.FullName.Substring($raiz.Length)
-                if ($arqExcl -contains $f.Name) { continue }
-                if ($dirsExcl -contains $rel.Split('\')[0]) { continue }
-                if (-not $esperados.Contains($rel)) {
-                    try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $apagados++ }
-                    catch { $erros.Add(("apagar {0}: {1}" -f $rel, $_.Exception.Message)) }
-                }
-            }
-            foreach ($d in @(Get-ChildItem -LiteralPath $varredura -Recurse -Directory -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)) {
-                $rel = $d.FullName.Substring($raiz.Length)
-                if ($dirsExcl -contains $rel.Split('\')[0]) { continue }
-                try {
-                    if (-not (Get-ChildItem -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $d.FullName -Force -ErrorAction Stop }
-                } catch { }
-            }
-        }
-    }
+    # SEGURANCA: a limpeza/espelhamento foi desativada. Uma nova gravacao
+    # nunca deve apagar arquivos que nao estejam no manifesto.
+
 
     function Set-Prog([int64]$valor, [string]$atual = '', [int64]$jogoBytes = -1, [int64]$jogoTotal = -1) {
         try {
@@ -1091,6 +1067,11 @@ function Show-Painel($estado, [string]$titulo) {
                 } else {
                     $s.VelBytes = $pr.Bytes
                     $s.VelTempo = $agora
+                }
+                # Fallback de ETA: usa a media desde o inicio se a amostragem curta ainda nao gerou velocidade.
+                if ($vel -le 0.1 -and $pr.Bytes -gt 0 -and $s.Inicio) {
+                    $tempoDecorrido = ((Get-Date) - $s.Inicio).TotalSeconds
+                    if ($tempoDecorrido -gt 0) { $vel = ($pr.Bytes / 1MB) / $tempoDecorrido }
                 }
                 if ($vel -gt 0.1 -and $pr.TotalBytes -gt $pr.Bytes) { $falta = Format-Tempo ((($pr.TotalBytes - $pr.Bytes) / 1MB) / $vel) }
             }
