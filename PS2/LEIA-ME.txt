@@ -78,6 +78,12 @@ LIMITE DE 4 GB (IMPORTANTE)
   Opcoes recomendadas para jogos >4 GB:
     - Converter para USBExtreme com OPLUtil/USBUtil.
       (arquivos ul.* devem ficar na RAIZ do pendrive).
+    - OU usar o conversor incluso, EXPERIMENTAL (formato lido no codigo do OPL):
+        .\PS2\ConverterUSBExtreme.ps1 -InputDir <pasta mestre> -OutputDir <saida>
+      Gera ul.cfg + ul.* (CRC32 USBA_crc32 + SYSTEM.CNF startup; partes <4GB; so .iso, nao .zso).
+      Aponte o kit para a pasta de saida e use UsbExtreme=Sim; arquivos ul.* vao na RAIZ.
+      NAO validado num PS2/OPL real: teste UM jogo antes de gravar tudo. Se o seu OPL
+      so aceita FAT32, USBExtreme continua sendo a forma de por ISOs >4GB em FAT32.
     - Usar exFAT (suportado pelo OPL 1.2 ou mais novo); SistemaArquivos=exFAT no kit.
   Com SistemaArquivos=exFAT o kit NAO aplica o limite de 4GB (pendrive exFAT + OPL 1.2+).
   Arquivos USBExtreme (ul.*) sao ignorados pela gravacao na pasta DVD (padrao).

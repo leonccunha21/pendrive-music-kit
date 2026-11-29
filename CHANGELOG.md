@@ -1,5 +1,10 @@
 # Changelog
 
+## Kit PS2 - 2026-11-29 (v1.3.0 - USBExtreme automatico experimental)
+
+- **Conversor USBExtreme incluso** `PS2/ConverterUSBExtreme.ps1` (para OPL em FAT32 + ISOs >4GB). Gera `ul.cfg` + `ul.*` com formato lido no codigo-fonte do Open PS2 Loader: registro 64 bytes (name[32]|"ul."|startup[12]|parts|media=0x14|0x08...), `CRC32 USBA_crc32` (porte exato), `startup` de `SYSTEM.CNF` (BOOT2/BOOT ISO9660), partes `ul.<CRC>.<startup>.<NN>` na raiz, cada parte <4GB, contiguas; so `.iso` (nao `.zso`); partes=`ceil(len/(4GB-2048))`. **EXPERIMENTAL: nao validado num PS2/OPL real; teste UM jogo.** Saida funciona com `UsbExtreme=Sim`.
+- CI tambem verifica sintaxe/analyzer de `ConverterUSBExtreme.ps1`. **v1.3.0.**
+
 ## Kit PS2 - 2026-11-29 (v1.2.0 - protecao para corrida longa)
 
 - **Retry automatico**: arquivo que falhar por erro transitorio do USB e repetido ate 3x com pausa; arquivo parcial e apagado antes de retentar.

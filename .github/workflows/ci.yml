@@ -15,7 +15,8 @@ jobs:
         run: |
           $arquivos = @(
             "$PWD/DuplicarPendrive.ps1",
-            "$PWD/PS2/DuplicarPendrivePS2.ps1"
+            "$PWD/PS2/DuplicarPendrivePS2.ps1",
+            "$PWD/PS2/ConverterUSBExtreme.ps1"
           )
           foreach ($arq in $arquivos) {
             $errors = $null
@@ -38,7 +39,7 @@ jobs:
         shell: pwsh
         run: |
           $results = @()
-          foreach ($arq in @('./DuplicarPendrive.ps1', './PS2/DuplicarPendrivePS2.ps1')) {
+          foreach ($arq in @('./DuplicarPendrive.ps1', './PS2/DuplicarPendrivePS2.ps1', './PS2/ConverterUSBExtreme.ps1')) {
             $results += @(Invoke-ScriptAnalyzer -Path $arq -Settings ./PSScriptAnalyzerSettings.psd1 -Severity Warning,Error)
           }
           if ($results) {

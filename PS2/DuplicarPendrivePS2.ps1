@@ -61,7 +61,7 @@ $script:ListaOrigem = Join-Path $script:Root 'lista_origem.csv'
 $script:ManifestAtivo = ''
 $script:TamanhoAtivo = 0L
 $script:Falhas = 0
-$script:Version = '1.2.0'
+$script:Version = '1.3.0'
 $script:LimiteFAT32 = 4294967295L
 if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
 
