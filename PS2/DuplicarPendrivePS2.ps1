@@ -1068,6 +1068,7 @@ function Show-Painel($estado, [string]$titulo) {
         $pctJogo = '--'
         $vel = 0.0
         $falta = '--'
+        $faltaJogo = '--'
         $pr = Read-Progresso $s
         $jogosTotal = if ($pr -and $null -ne $pr.TotalItens -and $pr.TotalItens -gt 0) { [int]$pr.TotalItens } else { $jogosTotalPadrao }
         $jogosGravados = 0
@@ -1095,8 +1096,9 @@ function Show-Painel($estado, [string]$titulo) {
             if ($pct -lt 0) { $pct = 0 }
             if ($pr -and $null -ne $pr.JogoTotal -and $pr.JogoTotal -gt 0 -and $null -ne $pr.JogoBytes -and $pr.JogoBytes -ge 0) {
                 $pctJogo = [int][math]::Min(100, [math]::Round(($pr.JogoBytes / $pr.JogoTotal) * 100, 0))
+                if ($vel -gt 0.1 -and $pr.JogoTotal -gt $pr.JogoBytes) { $faltaJogo = Format-Tempo ((($pr.JogoTotal - $pr.JogoBytes) / 1MB) / $vel) }
             }
-        } elseif ($s.Fase -eq 'OK' -or $s.Fase -eq 'FALHOU') { $pct = 100; $pctJogo = 100 }
+        } elseif ($s.Fase -eq 'OK' -or $s.Fase -eq 'FALHOU') { $pct = 100; $pctJogo = 100; $faltaJogo = '00:00:00' }
 
         if ($s.Fase -eq 'OK') { $jogosGravados = $jogosTotal }
         if ($pr -and $null -ne $pr.Gravados) { $jogosGravados = [int]$pr.Gravados }
@@ -1109,8 +1111,9 @@ function Show-Painel($estado, [string]$titulo) {
 
         $obs = [string]$s.Resultado
         if (-not $obs -and $pr -and $pr.UltimoErro) { $obs = [string]$pr.UltimoErro }
-        if ($obs.Length -gt 80) { $obs = $obs.Substring(0, 77) + '...' }
         $t = if ($s.Inicio) { (Get-Date) - $s.Inicio } else { [timespan]::Zero }
+        if (-not $obs -and $s.Fase -in @('Copiando', 'Verificando') -and $vel -lt 0.1 -and $t.TotalSeconds -gt 30) { $obs = 'aguardando disco/USB...' }
+        if ($obs.Length -gt 80) { $obs = $obs.Substring(0, 77) + '...' }
         $linhas += [pscustomobject]@{
             Pendrive         = "$($s.Letra):"
             Fase             = $s.Fase
@@ -1123,6 +1126,7 @@ function Show-Painel($estado, [string]$titulo) {
             'MB/s'           = [math]::Round($vel, 1)
             Tempo            = ('{0:hh\:mm\:ss}' -f $t)
             Falta            = $falta
+            'Falta jogo'     = $faltaJogo
             Obs              = $obs
         }
     }
@@ -1134,7 +1138,7 @@ function Show-Painel($estado, [string]$titulo) {
     Write-Host ''
     Write-Host ("  " + $titulo) -ForegroundColor Cyan
     Write-Host ("  Progresso geral: {0}% (todos os jogos)   Mestre: {1}   Jogos total: {2} ({3})   Destino: {4}   Verificacao: {5}" -f $pctGeral, $Master, $jogosTotalPadrao, (Format-GB $script:TamanhoAtivo), $script:PastaDestino, $Verificar) -ForegroundColor DarkGray
-    Write-Host '  Por pendrive: Total % = todos os jogos; Jogo % = jogo atual. Jogos gravados = copiados/ja existentes; Faltando = total menos gravados; Falhas = erros.' -ForegroundColor DarkGray
+    Write-Host '  Por pendrive: Total % = todos os jogos; Jogo % = jogo atual; Falta = total restante; Falta jogo = jogo atual. Jogos gravados = copiados/ja existentes; Faltando = total menos gravados.' -ForegroundColor DarkGray
     Write-Host ''
     Write-Host (($linhas | Format-Table -AutoSize | Out-String).TrimEnd())
     Write-Host '  OK = copia concluida. Use ejetar/remover hardware com seguranca antes de tirar.' -ForegroundColor DarkGray

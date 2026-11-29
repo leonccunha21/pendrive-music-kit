@@ -4,6 +4,7 @@
 
 - **Retomada/skip por checkpoint anterior**: se arquivo no pendrive tem mesmo tamanho mas data divergiu, `CopyEngine` reaproveita quando `gravar_<letra>_*.ok.csv` anterior marcou o mesmo `Path|Length` como `copiado`/`pulado`. Evita recopiar jogo já gravado; ao pular por checkpoint, tenta corrigir mtime.
 - **Último erro visível durante cópia/verificação**: `.progress` ganha campo 12 `UltimoErro` (compatível com formatos anteriores). Painel mostra o último erro em `Obs` quando há falhas, facilitando diagnóstico sem abrir log.
+- **ETA do jogo atual e sinal de espera**: painel mostra `Falta jogo` (tempo restante do jogo atual) além de `Falta` (total). Quando velocidade fica em 0 por mais de 30s sem erro, mostra `aguardando disco/USB...` em `Obs`.
 
 ## Kit PS2 - 2026-11-29 (progresso total e por jogo no painel)
 
