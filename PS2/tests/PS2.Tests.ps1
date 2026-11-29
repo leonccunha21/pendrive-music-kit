@@ -276,6 +276,7 @@ Describe 'Manifesto desatualizado' {
 
     It 'detecta jogos novos no mestre e ignora desktop.ini' {
         $r = Get-ArquivosNovosNoMestre $script:masterNovo
+        Write-Host ("DIAGNOSTICO manifesto={0} itens=[{1}]" -f $script:Manifest, ($r.Itens -join ','))
         $r.Quantidade | Should -Be 1
         $r.Itens[0] | Should -Be 'jogo-novo.iso'
     }
