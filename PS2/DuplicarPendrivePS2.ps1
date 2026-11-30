@@ -722,10 +722,13 @@ function Get-MapaDestino {
 
 function Save-ManifestoAtivo($itens, [string]$caminho) {
     if (@($itens).Count -eq 0) { throw 'Nenhum jogo para gravar.' }
-    @($itens) | Export-Csv -LiteralPath $caminho -NoTypeInformation -Encoding UTF8
+    # Grava primeiro os jogos menores: o usuario ve progresso rapido e
+    # detecta problema de pendrive/USB antes de gastar horas no primeiro ISO.
+    $ordenados = @($itens) | Sort-Object -Property Length
+    $ordenados | Export-Csv -LiteralPath $caminho -NoTypeInformation -Encoding UTF8
     $script:ManifestAtivo = $caminho
-    $script:TamanhoAtivo = Get-TamanhoItens $itens
-    $script:TotalJogos = @($itens).Count
+    $script:TamanhoAtivo = Get-TamanhoItens $ordenados
+    $script:TotalJogos = @($ordenados).Count
 }
 
 function Get-ArquivosNovosNoMestre([string]$Raiz) {
@@ -1293,9 +1296,9 @@ function Show-Painel($estado, [string]$titulo) {
             if ($pr -and $null -ne $pr.JogoTotal -and $pr.JogoTotal -gt 0 -and $null -ne $pr.JogoBytes -and $pr.JogoBytes -ge 0) {
                 $pctJogo = [int][math]::Min(100, [math]::Round(($pr.JogoBytes / $pr.JogoTotal) * 100, 0))
                 $faltaJogo = New-Eta ([double]($pr.JogoTotal - $pr.JogoBytes)) $vel
-                $detalhe = ("{0}  ({1} / {2})  jogo: {3}" -f (Truncar-Painel ([string]$pr.Atual) 44), (Format-GB ([double]$pr.JogoBytes)), (Format-GB ([double]$pr.JogoTotal)), $faltaJogo)
+                $detalhe = ("Jogo: {0}  ({1} / {2})  falta {3}" -f (Truncar-Painel ([string]$pr.Atual) 44), (Format-GB ([double]$pr.JogoBytes)), (Format-GB ([double]$pr.JogoTotal)), $faltaJogo)
             } elseif ($pr -and $pr.Atual) {
-                $detalhe = Truncar-Painel ([string]$pr.Atual) 70
+                $detalhe = "Jogo: " + (Truncar-Painel ([string]$pr.Atual) 70)
             }
         } elseif ($s.Fase -eq 'OK' -or $s.Fase -eq 'FALHOU') {
             $pct = 100
@@ -1357,7 +1360,7 @@ function Show-Painel($estado, [string]$titulo) {
         $jogoTxt = if ($l.'Jogo %' -eq '--') { '--' } else { ("{0}%" -f $l.'Jogo %') }
         $mbsTxt = ('{0:N1}' -f ([double]$l.'MB/s'))
         Write-Host ($fmt -f $l.Pendrive, $l.Fase, $totalTxt, $jogoTxt, $mbsTxt, $l.Tempo, $l.Falta, $l.'Falta jogo', $l.Falhas) -ForegroundColor $l.Cor
-        if ($l.Detalhe) { Write-Host ('           ' + (Truncar-Painel $l.Detalhe 70)) -ForegroundColor DarkGray }
+        if ($l.Detalhe) { Write-Host ('           ' + (Truncar-Painel $l.Detalhe 78)) -ForegroundColor Cyan }
     }
     Write-Host ''
     Write-Host '  Falta = tempo restante total; Falta jogo = tempo do jogo atual; Tempo = tempo decorrido.' -ForegroundColor DarkGray
