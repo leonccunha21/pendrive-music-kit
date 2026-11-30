@@ -23,7 +23,7 @@ BeforeAll {
         return [scriptblock]::Create($a.Right.Extent.Text.Trim().TrimStart('{').TrimEnd('}'))
     }
 
-    $nomes = @('Get-NomeDestinoSeguro','Get-MapaDestino','DetectarTipoMidia','Get-EstadoPendrive','Get-ExtrasPendrive','Get-ArquivosNovosNoMestre','Get-LetrasPendrivesRapida','Normalize-PastaDestino','Format-Tempo','New-Eta','Update-Velocidade','Truncar-Painel')
+    $nomes = @('Get-NomeDestinoSeguro','Get-MapaDestino','DetectarTipoMidia','Get-EstadoPendrive','Get-ExtrasPendrive','Get-ArquivosNovosNoMestre','Get-LetrasPendrivesRapida','Normalize-PastaDestino','Save-ManifestoAtivo','Get-TamanhoItens','Format-Tempo','New-Eta','Update-Velocidade','Truncar-Painel')
     . ([scriptblock]::Create((($nomes | ForEach-Object { Get-FuncText $_ }) -join "`n")))
 
     $script:CopyEngine = Get-ScriptBlockVar 'CopyEngine'
@@ -285,5 +285,28 @@ Describe 'Menu rapido' {
     It 'Get-LetrasPendrivesRapida devolve letras sem dois pontos' {
         $letras = @(Get-LetrasPendrivesRapida)
         foreach ($l in $letras) { $l | Should -Match '^[A-Z]$' }
+    }
+}
+
+Describe 'Ordem de gravacao' {
+    It 'Save-ManifestoAtivo coloca os jogos menores primeiro' {
+        $tmp = Join-Path $env:TEMP ('pester_ordem_' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            $itens = @(
+                [pscustomobject]@{ Path = 'DVD\grande.iso'; Length = 5MB; Hash = '' },
+                [pscustomobject]@{ Path = 'DVD\pequeno.iso'; Length = 1MB; Hash = '' },
+                [pscustomobject]@{ Path = 'DVD\medio.iso'; Length = 3MB; Hash = '' }
+            )
+            $ativo = Join-Path $tmp 'ativo.csv'
+            Save-ManifestoAtivo $itens $ativo
+            $linhas = @(Import-Csv -LiteralPath $ativo)
+            $linhas[0].Path | Should -Be 'DVD\pequeno.iso'
+            $linhas[1].Path | Should -Be 'DVD\medio.iso'
+            $linhas[2].Path | Should -Be 'DVD\grande.iso'
+            $script:TotalJogos | Should -Be 3
+        } finally {
+            if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+        }
     }
 }
