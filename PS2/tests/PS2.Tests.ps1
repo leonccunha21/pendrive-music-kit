@@ -23,7 +23,7 @@ BeforeAll {
         return [scriptblock]::Create($a.Right.Extent.Text.Trim().TrimStart('{').TrimEnd('}'))
     }
 
-    $nomes = @('Get-NomeDestinoSeguro','Get-MapaDestino','DetectarTipoMidia','Get-EstadoPendrive','Get-ExtrasPendrive','Get-ArquivosNovosNoMestre','Normalize-PastaDestino','Format-Tempo','New-Eta','Update-Velocidade','Truncar-Painel')
+    $nomes = @('Get-NomeDestinoSeguro','Get-MapaDestino','DetectarTipoMidia','Get-EstadoPendrive','Get-ExtrasPendrive','Get-ArquivosNovosNoMestre','Get-LetrasPendrivesRapida','Normalize-PastaDestino','Format-Tempo','New-Eta','Update-Velocidade','Truncar-Painel')
     . ([scriptblock]::Create((($nomes | ForEach-Object { Get-FuncText $_ }) -join "`n")))
 
     $script:CopyEngine = Get-ScriptBlockVar 'CopyEngine'
@@ -278,5 +278,12 @@ Describe 'Manifesto desatualizado' {
         $r = Get-ArquivosNovosNoMestre $script:masterNovo
         $r.Quantidade | Should -Be 1
         $r.Itens[0] | Should -Be 'jogo-novo.iso'
+    }
+}
+
+Describe 'Menu rapido' {
+    It 'Get-LetrasPendrivesRapida devolve letras sem dois pontos' {
+        $letras = @(Get-LetrasPendrivesRapida)
+        foreach ($l in $letras) { $l | Should -Match '^[A-Z]$' }
     }
 }

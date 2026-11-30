@@ -73,7 +73,7 @@ $script:SessionId = ''
 $script:EventLog = ''
 $script:TranscriptPath = ''
 $script:TranscriptStarted = $false
-$script:Version = '1.4.0'
+$script:Version = '1.4.1'
 $script:LimiteFAT32 = 4294967295L
 if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
 
@@ -379,6 +379,17 @@ if ($script:TranscriptStarted) { Write-Item ("Transcricao: " + $script:Transcrip
 # ----------------------------------------------------------------------------
 #  Unidades e selecao
 # ----------------------------------------------------------------------------
+
+function Get-LetrasPendrivesRapida {
+    # So para o cabecalho do menu: .NET e praticamente instantaneo.
+    # WMI (Get-Volume/Get-Partition/Get-Disk) leva ~20 s por aqui e fazia
+    # parecer que o menu travou antes de mostrar as opcoes.
+    $letras = New-Object System.Collections.Generic.List[string]
+    foreach ($d in @([IO.DriveInfo]::GetDrives())) {
+        if ($d.DriveType -eq 'Removable' -and $d.Name) { [void]$letras.Add(($d.Name.Substring(0, 1).ToUpper())) }
+    }
+    return $letras.ToArray()
+}
 
 function Get-VolumesRemoviveis {
     $lista = @()
@@ -2621,8 +2632,8 @@ function Show-Menu {
         Write-Host ("   FS       : {0}   CD/DVD separados: {1}" -f $script:SistemaArquivos, $(if ($script:SepararCD) { 'Sim' } else { 'Nao' })) -ForegroundColor Gray
         Write-Host ("   Motor    : {0}   Buffer: {1}MB   Verificacao: {2}" -f $script:MotorCopia, $script:BufferMB, $Verificar) -ForegroundColor Gray
         Write-Host ("   Extras   : {0}" -f $(if ($script:EspelharAtivo) { 'apaga os que nao estao no mestre (pede APAGAR)' } else { 'mantidos (seguro)' })) -ForegroundColor $(if ($script:EspelharAtivo) { 'Yellow' } else { 'DarkGray' })
-        $pend = @(Get-VolumesRemoviveis)
-        $txtPend = if ($pend.Count -eq 0) { 'nenhum' } else { (($pend | ForEach-Object { $_.Letra + ':' }) -join ', ') }
+        $pend = @(Get-LetrasPendrivesRapida)
+        $txtPend = if ($pend.Count -eq 0) { 'nenhum' } else { (($pend | ForEach-Object { $_ + ':' }) -join ', ') }
         Write-Host ("   Pendrives: {0}" -f $txtPend) -ForegroundColor Gray
         Write-Host ''
         Write-Host '   1 - Preparar pasta de jogos (mestre)'

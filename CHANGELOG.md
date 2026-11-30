@@ -1,5 +1,11 @@
 # Changelog
 
+## Kit PS2 - 2026-11-29 (v1.4.1 - menu aparece na hora)
+
+- **Menu:** a linha `Pendrives:` usava WMI (`Get-Volume`/`Get-Partition`/`Get-Disk`) e levava ~20 s neste PC, fazendo parecer que o menu travava antes das opcoes. Nova funcao `Get-LetrasPendrivesRapida` usa `[IO.DriveInfo]::GetDrives()` (0,1 s). Menu agora aparece em ~1,6 s. Enumeration detalhada continua apenas nas opcoes 2/6.
+- **Manifesto:** `New-Manifesto` recriado com 46 arquivos; opcao 7 inclui os jogos novos que antes eram ignorados.
+- 20 testes Pester passando; PSScriptAnalyzer limpo.
+
 ## Kit PS2 - 2026-11-29 (v1.4.0 - correcoes criticas: exclusao de arquivos e tempo restante)
 
 - **SEGURANCA — nao apagar mais nada por padrao:** novo `Espelhar=Nao` (padrao). O motor de copia so remove arquivos da pasta DVD/CD quando `Espelhar=Sim`. Antes, `Start-Copia` passava `$true` fixo e apagava todo jogo do pendrive que nao estivesse no mestre — fue o caso do mestre apontado para uma subpasta (`...\DVD\GRAVA`).
