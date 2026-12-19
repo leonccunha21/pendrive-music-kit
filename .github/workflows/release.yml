@@ -24,7 +24,9 @@ jobs:
           # Copia o repo sem .git, sem logs/testes e sem dados locais/pessoais
           # (config.ini, manifest.csv, lista_origem.csv nunca vao para o ZIP).
           robocopy "$PWD" "$stage" /E /XD .git logs tests _kit_limpo_stage /XF config.ini manifest.csv lista_origem.csv manifest_*.csv *.zip | Out-Null
-          if ($LASTEXITCODE -gt 7) { throw "robocopy falhou (codigo $LASTEXITCODE)" }
+          $rcRobocopy = $LASTEXITCODE
+          $LASTEXITCODE = 0
+          if ($rcRobocopy -gt 7) { throw "robocopy falhou (codigo $rcRobocopy)" }
           $zip = Join-Path $PWD 'PendriveKit-Portatil-LIMPO.zip'
           Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
           Write-Host "ZIP gerado: $zip"
