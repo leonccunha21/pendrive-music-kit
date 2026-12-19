@@ -27,3 +27,13 @@ PS2/lista_origem.csv
 PS2/logs/*
 !PS2/logs/.gitkeep
 
+# Organizador de musicas: a colecao nunca e versionada
+*.mp3
+*.wma
+*.m4a
+*.mp4
+*.wav
+*.flac
+*.ogg
+*.aac
+
