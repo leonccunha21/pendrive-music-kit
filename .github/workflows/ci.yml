@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   powershell:
     runs-on: windows-latest
@@ -18,6 +21,8 @@ jobs:
             "$PWD/PS2/DuplicarPendrivePS2.ps1",
             "$PWD/PS2/ConverterUSBExtreme.ps1"
           )
+          $arquivos += @(Get-ChildItem "$PWD/organizador-musicas/scripts/*.ps1" | Select-Object -ExpandProperty FullName)
+          $arquivos += @(Get-ChildItem "$PWD/organizador-musicas/legado/*.ps1" | Select-Object -ExpandProperty FullName)
           foreach ($arq in $arquivos) {
             $errors = $null
             $tokens = $null
@@ -33,13 +38,13 @@ jobs:
         shell: pwsh
         run: |
           Set-PSRepository PSGallery -InstallationPolicy Trusted
-          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -RequiredVersion 1.25.0
 
       - name: PSScriptAnalyzer
         shell: pwsh
         run: |
           $results = @()
-          foreach ($arq in @('./DuplicarPendrive.ps1', './PS2/DuplicarPendrivePS2.ps1', './PS2/ConverterUSBExtreme.ps1')) {
+          foreach ($arq in @('./DuplicarPendrive.ps1', './PS2/DuplicarPendrivePS2.ps1', './PS2/ConverterUSBExtreme.ps1', './PS2/SMOKE-TEST-PS2.ps1')) {
             $results += @(Invoke-ScriptAnalyzer -Path $arq -Settings ./PSScriptAnalyzerSettings.psd1 -Severity Warning,Error)
           }
           if ($results) {
@@ -52,11 +57,11 @@ jobs:
         shell: pwsh
         run: |
           Set-PSRepository PSGallery -InstallationPolicy Trusted
-          Install-Module Pester -Scope CurrentUser -Force -SkipPublisherCheck -MinimumVersion 5.0
+          Install-Module Pester -Scope CurrentUser -Force -SkipPublisherCheck -RequiredVersion 6.3.0
 
       - name: Pester
         shell: pwsh
         run: |
-          $results = Invoke-Pester -Path ./PS2/tests -Output Detailed -PassThru
+          $results = Invoke-Pester -Path @('./PS2/tests', './tests', './organizador-musicas/tests') -Output Detailed -PassThru
           if ($results.FailedCount -gt 0) { throw "Pester encontrou $($results.FailedCount) teste(s) falhando." }
           Write-Host "Pester OK"

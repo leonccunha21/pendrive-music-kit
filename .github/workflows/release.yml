@@ -1,0 +1,36 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release-zip:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Montar PendriveKit-Portatil-LIMPO.zip
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'kit_stage'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          # Copia o repo sem .git, sem logs/testes e sem dados locais/pessoais
+          # (config.ini, manifest.csv, lista_origem.csv nunca vao para o ZIP).
+          robocopy "$PWD" "$stage" /E /XD .git logs tests _kit_limpo_stage /XF config.ini manifest.csv lista_origem.csv manifest_*.csv *.zip | Out-Null
+          if ($LASTEXITCODE -gt 7) { throw "robocopy falhou (codigo $LASTEXITCODE)" }
+          $zip = Join-Path $PWD 'PendriveKit-Portatil-LIMPO.zip'
+          Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
+          Write-Host "ZIP gerado: $zip"
+
+      - name: Criar release no GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          files: PendriveKit-Portatil-LIMPO.zip
+          generate_release_notes: true

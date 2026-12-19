@@ -23,6 +23,7 @@ COMO USAR (3 passos)
 
 ARQUIVOS
   ABRIR-KIT.bat ............ menu principal
+  ABRIR-ORGANIZADOR.bat .... organizador de musicas (limpa nomes/duplicatas)
   FORMATAR-COMO-ADMIN.bat .. formata FAT32/MBR (APAGA TUDO)
   TESTAR-PENDRIVE.bat ...... mede velocidade e testa integridade
   DIAGNOSTICO.bat .......... informacoes para suporte
@@ -35,6 +36,8 @@ NOVIDADES
   - Mostra % no titulo da janela e apita ao terminar
   - Oferece ejetar com seguranca os pendrives OK
   - Opcao C: pre-checagem FAT32/radio (limite 999 itens, nomes, formatos)
+  - Opcao O: organizador de musicas (HUD proprio); a opcao 23 dele repara
+    arquivos que perderam a extensao .mp3
   - ZIP LIMPO: versao portatil sem manifest da sua colecao
 
 REQUISITOS

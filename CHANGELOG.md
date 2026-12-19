@@ -1,5 +1,30 @@
 # Changelog
 
+## Melhorias P1-P3 (seguranca, Amostra na musica, testes, release) - 2026-12-19
+
+- **Organizador mais seguro:** scripts `01` (mesclar pastas) e `03` (apagar duplicatas) agora tem `-Preview` (so mostra o plano) e, sem `-Forcar`, pedem digitar `APAGAR` antes de agir; `executar_tudo.ps1` aceita e repassa as duas flags (com aviso de que o preview vale so para 01/03). O `03` — e o `13` — so apagam duplicata com **SHA256 identico** ao arquivo mantido; nome igual com conteudo diferente e mantido e avisado.
+- **PS2:** gravar em modo exFAT num pendrive FAT32 com jogo >4GB agora e bloqueado no planejamento (mensagem para formatar em exFAT pela opcao 5), em vez de falhar no meio da copia.
+- **Kit de musica: Verificar=Amostra** (como no PS2): tamanho de tudo + SHA256 em 1 de cada 10 arquivos; disponivel no config, no prompt de gravacao (opcao 4) e via `-Verificar Amostra`.
+- **Rotacao de logs** nos dois kits: na abertura, apaga arquivos de `logs\` com mais de 30 dias.
+- **Testes:** nova suite do kit de musica (`tests/Musica.Tests.ps1`, 12 testes: config com whitelist, resumo pelo manifesto, rotacao, Format-GB) e suite de regressao do organizador (`organizador-musicas/tests/`, 8 testes: extensao preservada em 02/06/07/08, preview/hash do 03, reparo, pipeline -Forcar). CI roda as tres suites (41 testes no total com o PS2).
+- **CI/release:** versoes pinadas (PSScriptAnalyzer 1.25.0, Pester 6.3.0), dependabot semanal para actions, e workflow `.github/workflows/release.yml` que a cada tag `v*` monta o `PendriveKit-Portatil-LIMPO.zip` (sem config/manifest/logs) e cria a Release no GitHub.
+- **Limpeza:** scripts pessoais (`07`, `corrigir_piseiro`, `remover_piseiro_maiusculo`) movidos para `organizador-musicas/legado\` — fora da sequencia do `executar_tudo` (a opcao [10] do HUD continua apontando para o 07 no novo caminho).
+
+## Kit PS2 v1.5.0 (exFAT padrao) + menu rapido do kit de musica - 2026-12-19
+
+- **PS2: exFAT vira o padrao** (para OPL 1.2+): instalacao nova ja nasce `SistemaArquivos=exFAT` — jogos >4GB gravam direto, sem USBExtreme nem guiformat. FAT32 continua disponivel (opcao 8/config) para OPL antigo. Menu (opcao 5), ajuda, checagem e relatorios mostram o FS atual em vez de "FAT32" fixo. O `PS2/config.ini` desta maquina ja foi ajustado para exFAT.
+- **Kit de musica: menu rapido** (mesma tecnica do PS2 v1.4.1): o cabecalho usa `[IO.DriveInfo]` e o `manifest.csv` em vez de varrer o disco + WMI a cada desenho; a enumeracao detalhada continua nas opcoes 2/3/4/5/6.
+- **Config do kit de musica com whitelist** (Master/Verificar/Paralelo), igual ao PS2: chaves desconhecidas no config.ini sao ignoradas.
+- **Launchers:** o `ABRIR-KIT-PS2.bat` da raiz agora delega para `PS2\ABRIR-KIT-PS2.bat` (acaba a copia duplicada); `DIAGNOSTICO`/`TESTAR-PENDRIVE` (musica e PS2) verificam o PowerShell e propagam o codigo de saida.
+
+## Kit musica + organizador - 2026-12-19 (organizador integrado; correcao da extensao .mp3)
+
+- **Organizador integrado ao kit:** a pasta `organizador-musicas/` agora faz parte do repositorio (sem `.git` aninhado). Nova opcao `O` no menu (`-Modo Organizador`) e novo launcher `ABRIR-ORGANIZADOR.bat` na raiz abrem o `HUD_Musicas.bat`. Arquivos de musica seguem fora do git (regras no `.gitignore` da raiz).
+- **CORRECAO — arquivos perdiam o `.mp3`:** script 08 montava o nome com `Converter-TitleCase $semExt + $ext`, mas em modo-argumento do PowerShell `+ $ext` e passado como argumento extra e descartado (todo arquivo renomeado ficava sem extensao). Scripts 06/07 truncavam no hifen sobre o nome completo (levando a extensao junto) e 04/05 podiam transformar `01_.mp3` em `mp3`. Todos passaram a operar no nome sem extensao e remontar com a extensao original; comparacoes de Title Case viraram `-ceq` (com `-eq` case-insensitive, mudanca so de caixa nunca era aplicada).
+- **Reparo:** novo `organizador-musicas/scripts/restaurar_extensoes.ps1` (HUD opcao 23) devolve `.mp3` a arquivos que ja perderam a extensao, reconhecendo MP3 pelo cabecalho ID3/frame MPEG (com `-Preview`).
+- **Encoding:** scripts do organizador gravados com BOM UTF-8 (acentos corretos no PowerShell 5.1); CI agora valida a sintaxe deles e do `PS2/SMOKE-TEST-PS2.ps1`.
+- **Ajustes da auditoria:** padrao do mestre documentado como Area de Trabalho\PendriveMaster (o codigo ja usava esse padrao; os docs diziam C:\), faixa do Paralelo corrigida para 1-8, aspas em caminhos com espaco nos launchers de formatacao/smoke, `ABRIR-KIT.bat` propaga o codigo de saida e exemplos de `-Modo Compatibilidade`/`Organizador` no cabecalho do motor.
+
 ## Kit PS2 - 2026-11-29 (v1.4.1 - menu aparece na hora)
 
 - **Menu:** a linha `Pendrives:` usava WMI (`Get-Volume`/`Get-Partition`/`Get-Disk`) e levava ~20 s neste PC, fazendo parecer que o menu travava antes das opcoes. Nova funcao `Get-LetrasPendrivesRapida` usa `[IO.DriveInfo]::GetDrives()` (0,1 s). Menu agora aparece em ~1,6 s. Enumeration detalhada continua apenas nas opcoes 2/6.

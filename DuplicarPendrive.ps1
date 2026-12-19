@@ -20,19 +20,21 @@
     .\DuplicarPendrive.ps1 -Modo Formatar -Drives F,G      (PowerShell como Administrador)
     .\DuplicarPendrive.ps1 -Modo Status
     .\DuplicarPendrive.ps1 -Modo Diagnostico
+    .\DuplicarPendrive.ps1 -Modo Compatibilidade
+    .\DuplicarPendrive.ps1 -Modo Organizador
 
   -Simular mostra o que seria feito, sem copiar/formatar.
   -Forcar  nao pede confirmacao (use com cuidado).
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Menu','Preparar','Gravar','Verificar','Testar','Formatar','Status','Diagnostico','Compatibilidade','Ajuda')]
+    [ValidateSet('Menu','Preparar','Gravar','Verificar','Testar','Formatar','Status','Diagnostico','Compatibilidade','Organizador','Ajuda')]
     [string]$Modo = 'Menu',
     [string]$Origem = '',
     [string]$Master = '',
     [string[]]$Drives = @(),
     [int]$Paralelo = 0,
-    [ValidateSet('Auto','Nenhuma','Rapida','Completa')]
+    [ValidateSet('Auto','Nenhuma','Rapida','Amostra','Completa')]
     [string]$Verificar = 'Auto',
     [int]$TesteMB = 256,
     [switch]$TesteCapacidade,
@@ -50,7 +52,7 @@ $script:ConfigPath = Join-Path $script:Root 'config.ini'
 $script:Manifest = Join-Path $script:Root 'manifest.csv'
 $script:ListaOrigem = Join-Path $script:Root 'lista_origem.csv'
 $script:Falhas = 0
-$script:Version = '1.0.0'
+$script:Version = '1.1.0'
 if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
 
 # ----------------------------------------------------------------------------
@@ -89,8 +91,24 @@ function Test-Admin {
 
 $script:DesktopPath = [Environment]::GetFolderPath('Desktop')
 
+function Invoke-RotacaoLogs {
+    param([string]$Pasta = $script:LogDir, [int]$Dias = 30)
+    if (-not $Pasta -or -not (Test-Path -LiteralPath $Pasta)) { return }
+    $corte = (Get-Date).AddDays(-$Dias)
+    Get-ChildItem -LiteralPath $Pasta -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $corte } | ForEach-Object {
+        try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop } catch { }
+    }
+}
+
+Invoke-RotacaoLogs
+
 function Get-Config {
     $cfg = [ordered]@{ Master = (Join-Path $script:DesktopPath 'PendriveMaster'); Verificar = 'Completa'; Paralelo = '4' }
+    $chaves = @{
+        'master'    = 'Master'
+        'verificar' = 'Verificar'
+        'paralelo'  = 'Paralelo'
+    }
     if (Test-Path -LiteralPath $script:ConfigPath) {
         foreach ($linha in (Get-Content -LiteralPath $script:ConfigPath -ErrorAction SilentlyContinue)) {
             $t = ([string]$linha).Trim()
@@ -99,7 +117,8 @@ function Get-Config {
             if ($pos -gt 0) {
                 $k = $t.Substring(0, $pos).Trim()
                 $v = $t.Substring($pos + 1).Trim()
-                if ($k) { $cfg[$k] = $v }
+                $canon = $chaves[$k.ToLowerInvariant()]
+                if ($canon) { $cfg[$canon] = $v }
             }
         }
     }
@@ -110,8 +129,8 @@ function Save-Config($cfg) {
     $linhas = @(
         '# Configuracao do kit. Pode editar com o Bloco de Notas.',
         '# Master    = pasta no SSD onde fica a copia mestre',
-        '# Verificar = Completa, Rapida ou Nenhuma',
-        '# Paralelo  = quantos pendrives gravar ao mesmo tempo (2 a 6)'
+        '# Verificar = Completa, Amostra (SHA256 em 1 de cada 10), Rapida ou Nenhuma',
+        '# Paralelo  = quantos pendrives gravar ao mesmo tempo (1 a 8)'
     )
     foreach ($k in @($cfg.Keys)) { $linhas += ("{0}={1}" -f $k, $cfg[$k]) }
     Set-Content -LiteralPath $script:ConfigPath -Value $linhas -Encoding UTF8
@@ -123,7 +142,7 @@ if (-not $Master) { $Master = 'C:\PendriveMaster' }
 if ($Master.Length -gt 3) { $Master = $Master.TrimEnd('\') }
 if ($Verificar -eq 'Auto') {
     $v = [string]$script:Cfg['Verificar']
-    if ($v -in @('Nenhuma','Rapida','Completa')) { $Verificar = $v } else { $Verificar = 'Completa' }
+    if ($v -in @('Nenhuma','Rapida','Amostra','Completa')) { $Verificar = $v } else { $Verificar = 'Completa' }
 }
 if ($Paralelo -le 0) {
     $Paralelo = 0
@@ -136,6 +155,17 @@ if (-not (Test-Path -LiteralPath $script:ConfigPath)) { Save-Config $script:Cfg 
 # ----------------------------------------------------------------------------
 #  Unidades e selecao
 # ----------------------------------------------------------------------------
+
+function Get-LetrasPendrivesRapida {
+    # So para o cabecalho do menu: .NET e praticamente instantaneo.
+    # A enumeracao detalhada (Get-VolumesRemoviveis, com WMI) continua nas
+    # opcoes 2/3/4/5/6, onde os detalhes importam.
+    $letras = New-Object System.Collections.Generic.List[string]
+    foreach ($d in @([IO.DriveInfo]::GetDrives())) {
+        if ($d.DriveType -eq 'Removable' -and $d.Name) { [void]$letras.Add(($d.Name.Substring(0, 1).ToUpper())) }
+    }
+    return $letras.ToArray()
+}
 
 function Get-VolumesRemoviveis {
     $lista = @()
@@ -477,7 +507,7 @@ $script:VerifBlock = {
             $fi = Get-Item -LiteralPath $caminho -Force -ErrorAction SilentlyContinue
             if (-not $fi) { $motivo = 'inacessivel' }
             elseif ($fi.Length -ne [int64]$r.Length) { $motivo = ("tamanho {0} != {1}" -f $fi.Length, $r.Length) }
-            elseif ($Tipo -eq 'Completa') {
+            elseif ($Tipo -eq 'Completa' -or ($Tipo -eq 'Amostra' -and ($i % 10) -eq 0)) {
                 if ((Get-FileHash -LiteralPath $caminho -Algorithm SHA256).Hash -ne $r.Hash) { $motivo = 'conteudo (hash)' }
             }
         }
@@ -912,10 +942,12 @@ function Invoke-Gravar {
         Write-Host '   1 - Completa (recomendada: confere SHA256 de cada arquivo, mais lenta)'
         Write-Host '   2 - Rapida (confere apenas o tamanho)'
         Write-Host '   3 - Nenhuma (mais rapida, menos segura)'
+        Write-Host '   4 - Amostra (tamanho de tudo + SHA256 em 1 a cada 10 arquivos)'
         $opVer = (Read-Host ("   Opcao [atual: {0}]" -f $Verificar)).Trim()
         if ($opVer -eq '1') { $Verificar = 'Completa' }
         elseif ($opVer -eq '2') { $Verificar = 'Rapida' }
         elseif ($opVer -eq '3') { $Verificar = 'Nenhuma' }
+        elseif ($opVer -eq '4') { $Verificar = 'Amostra' }
         elseif (-not $opVer) { } # mantem o atual
         else { Write-Item 'Opcao invalida, mantendo a configuracao atual.' 'Yellow' }
         $script:Verificar = $Verificar
@@ -1533,11 +1565,30 @@ function Show-Ajuda {
 
 function Get-ResumoMestre {
     if (-not (Test-Path -LiteralPath $Master)) { return 'NAO CRIADO - use a opcao 1' }
+    if (Test-Path -LiteralPath $script:Manifest) {
+        # Le o manifesto (rapido) em vez de varrer a pasta inteira a cada menu.
+        $sz = 0L
+        $n = 0
+        foreach ($r in (Import-Csv -LiteralPath $script:Manifest)) { $sz += [int64]$r.Length; $n++ }
+        return ("{0} arquivos, {1} - manifesto OK" -f $n, (Format-GB $sz))
+    }
     $sz = 0L
     $n = 0
     Get-ChildItem -LiteralPath $Master -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $sz += $_.Length; $n++ }
-    $man = if (Test-Path -LiteralPath $script:Manifest) { 'manifesto OK' } else { 'SEM manifesto (opcao 7)' }
-    return ("{0} arquivos, {1} - {2}" -f $n, (Format-GB $sz), $man)
+    return ("{0} arquivos, {1} - SEM manifesto (opcao 7)" -f $n, (Format-GB $sz))
+}
+
+function Invoke-Organizador {
+    $hud = Join-Path $script:Root 'organizador-musicas\HUD_Musicas.bat'
+    if (-not (Test-Path -LiteralPath $hud)) {
+        Write-Item ("Nao encontrei o organizador em: {0}" -f $hud) 'Yellow'
+        Write-Item 'A pasta organizador-musicas faz parte do kit; confira se ela nao foi apagada.' 'Yellow'
+        return
+    }
+    Write-Item 'Abrindo o organizador de musicas (feche o HUD para voltar ao kit)...'
+    $arg = '/c "{0}"' -f $hud
+    Start-Process -FilePath $env:ComSpec -ArgumentList $arg -Wait -NoNewWindow
+    Write-Item 'Organizador encerrado.' 'Gray'
 }
 
 function Show-Menu {
@@ -1549,8 +1600,8 @@ function Show-Menu {
         Write-Host '  ==============================================================' -ForegroundColor DarkCyan
         Write-Host ("   Mestre   : {0}" -f $Master) -ForegroundColor Gray
         Write-Host ("              {0}" -f (Get-ResumoMestre)) -ForegroundColor DarkGray
-        $pend = @(Get-VolumesRemoviveis)
-        $txtPend = if ($pend.Count -eq 0) { 'nenhum' } else { (($pend | ForEach-Object { $_.Letra + ':' }) -join ', ') }
+        $pend = @(Get-LetrasPendrivesRapida)
+        $txtPend = if ($pend.Count -eq 0) { 'nenhum' } else { (($pend | ForEach-Object { $_ + ':' }) -join ', ') }
         Write-Host ("   Pendrives: {0}" -f $txtPend) -ForegroundColor Gray
         Write-Host ''
         Write-Host '   1 - Preparar mestre (copia a origem para o SSD, uma vez)'
@@ -1563,6 +1614,7 @@ function Show-Menu {
         Write-Host '   8 - Configurar kit (pasta do mestre, paralelo, verificacao)'
         Write-Host '   9 - Diagnostico'
         Write-Host '   C - Compatibilidade FAT32/radio (pre-checagem)'
+        Write-Host '   O - Organizador de musicas (limpar nomes, duplicatas, Title Case)'
         Write-Host '   A - Ajuda'
         Write-Host '   0 - Sair'
         Write-Host ''
@@ -1594,6 +1646,7 @@ function Show-Menu {
                 '8' { Invoke-Configurar }
                 '9' { Invoke-Diagnostico }
                 'C' { Invoke-Compatibilidade }
+                'O' { Invoke-Organizador }
                 'A' { Show-Ajuda }
                 '0' { return }
                 default { Write-Item 'Opcao invalida.' 'Yellow' }
@@ -1623,6 +1676,7 @@ try {
         'Formatar' { Invoke-Formatar }
         'Diagnostico' { Invoke-Diagnostico }
         'Compatibilidade' { Invoke-Compatibilidade }
+        'Organizador' { Invoke-Organizador }
         'Ajuda' { Show-Ajuda }
         default { Show-Menu }
     }

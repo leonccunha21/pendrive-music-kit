@@ -8,7 +8,7 @@ echo Exemplo (apos a janela Admin abrir):
 echo   .\SMOKE-TEST-PS2.ps1 -Drive X -Master "D:\JogosPS2" -Simular
 echo   .\SMOKE-TEST-PS2.ps1 -Drive X -Master "D:\JogosPS2" -Formatar
 echo.
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','%~dp0SMOKE-TEST-PS2.ps1') -Verb RunAs"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','\"%~dp0SMOKE-TEST-PS2.ps1\"') -Verb RunAs"
 if errorlevel 1 (
     echo.
     echo Nao foi possivel abrir como Administrador.

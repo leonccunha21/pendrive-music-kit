@@ -38,8 +38,8 @@ if ($d.IsBoot -or $d.IsSystem) { throw "$l`: disco de boot/sistema." }
 if ($v.DriveType -eq 'Fixed' -and [string]$d.BusType -ne 'USB') { throw "$l`: unidade fixa nao e USB." }
 if ($v.DriveType -notin @('Removable', 'Fixed')) { throw "$l`: nao e pendrive/USB removivel." }
 
+if (-not (Test-Path -LiteralPath $Master -PathType Container)) { throw "Mestre nao encontrado: $Master" }
 $masterFull = (Resolve-Path -LiteralPath $Master).Path.TrimEnd('\')
-if (-not (Test-Path -LiteralPath $masterFull -PathType Container)) { throw "Mestre nao encontrado: $Master" }
 if ($masterFull.Substring(0, 1).ToUpper() -eq $l) { throw "$l`: nao use o pendrive de destino como mestre." }
 
 $kitScript = Join-Path $Kit 'DuplicarPendrivePS2.ps1'

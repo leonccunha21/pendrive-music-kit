@@ -5,16 +5,19 @@
   O que ele faz:
     1) Copia a pasta de jogos UMA vez para o SSD (pasta mestre) ou usa uma
        pasta que ja existe no computador.
-    2) Grava os jogos em varios pendrives FAT32 ao mesmo tempo, dentro da
-       pasta DVD (configuravel), mostrando porcentagem, velocidade e tempo.
+    2) Grava os jogos em varios pendrives (exFAT por padrao) ao mesmo tempo,
+       dentro da pasta DVD (configuravel), mostrando porcentagem, velocidade
+       e tempo.
     3) Pode conferir tamanho (Rapida) ou SHA256 (Completa) - opcional.
-    4) Testa pendrive (velocidade e integridade) e formata em FAT32/MBR.
+    4) Testa pendrive (velocidade e integridade) e formata em exFAT/MBR
+       (ou FAT32/MBR se SistemaArquivos=FAT32).
 
   Requisitos do PS2/OPL:
-    - Pendrive em FAT32 (particao MBR).
+    - Pendrive em exFAT (OPL 1.2+) ou FAT32 (particao MBR).
     - Jogos em ISO ou ZSO dentro da pasta DVD.
-    - Arquivos maiores que 4 GB NAO cabem em FAT32. Converta esses jogos
-      para USBExtreme (OPLUtil/USBUtil) ou use exFAT (OPL 1.2+).
+    - Arquivos maiores que 4 GB NAO cabem em FAT32. No modo exFAT eles sao
+      gravados normalmente; no FAT32, converta para USBExtreme
+      (OPLUtil/USBUtil).
 
   Uso normal: clique duas vezes em ABRIR-KIT-PS2.bat e use o menu.
 
@@ -64,7 +67,6 @@ if (-not $script:Root) { $script:Root = (Get-Location).Path }
 $script:LogDir = Join-Path $script:Root 'logs'
 $script:ConfigPath = Join-Path $script:Root 'config.ini'
 $script:Manifest = Join-Path $script:Root 'manifest.csv'
-$script:ListaOrigem = Join-Path $script:Root 'lista_origem.csv'
 $script:ManifestAtivo = ''
 $script:TamanhoAtivo = 0L
 $script:TotalJogos = 0
@@ -73,7 +75,7 @@ $script:SessionId = ''
 $script:EventLog = ''
 $script:TranscriptPath = ''
 $script:TranscriptStarted = $false
-$script:Version = '1.4.1'
+$script:Version = '1.5.0'
 $script:LimiteFAT32 = 4294967295L
 if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
 
@@ -224,6 +226,17 @@ function Get-NomeDestinoSeguro([string]$nome) {
 
 $script:DesktopPath = [Environment]::GetFolderPath('Desktop')
 
+function Invoke-RotacaoLogs {
+    param([string]$Pasta = $script:LogDir, [int]$Dias = 30)
+    if (-not $Pasta -or -not (Test-Path -LiteralPath $Pasta)) { return }
+    $corte = (Get-Date).AddDays(-$Dias)
+    Get-ChildItem -LiteralPath $Pasta -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $corte } | ForEach-Object {
+        try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop } catch { }
+    }
+}
+
+Invoke-RotacaoLogs
+
 function Get-Config {
     $cfg = [ordered]@{
         Master       = (Join-Path $script:DesktopPath 'PS2Master')
@@ -231,7 +244,7 @@ function Get-Config {
         Verificar    = 'Nenhuma'
         Paralelo     = '1'
         NomeVolume   = 'PS2'
-        SistemaArquivos = 'FAT32'
+        SistemaArquivos = 'exFAT'
         SepararCD    = 'Nao'
         PastaCD      = 'CD'
         UsbExtreme   = 'Nao'
@@ -279,7 +292,7 @@ function Save-Config($cfg) {
         '# Verificar    = Nenhuma (padrao), Rapida, Amostra ou Completa',
         '# Paralelo     = pendrives ao mesmo tempo (padrao 1 = um por vez)',
         '# NomeVolume   = nome do pendrive ao formatar (ate 11 caracteres)',
-        '# SistemaArquivos = FAT32 (padrao) ou exFAT (pendrive ja exFAT + OPL 1.2+; sem limite de 4GB)',
+        '# SistemaArquivos = exFAT (padrao; requer OPL 1.2+; sem limite de 4GB) ou FAT32 (OPL antigo)',
         '# SepararCD    = Sim/Nao - separa jogos de CD (pasta CD) de jogos de DVD (PastaDestino)',
         '# PastaCD      = pasta de CD na RAIZ do pendrive (padrao CD)',
         '# UsbExtreme   = Sim/Nao - grava arquivos USBExtreme (ul.*) na RAIZ do pendrive (padrao Nao: ignora)',
@@ -555,7 +568,8 @@ function Assert-DestinoSeguro([string]$Letra) {
     }
 }
 
-function Assert-FAT32($info) {
+function Assert-FAT32 {
+    param($info, [int]$Maiores4GB = 0)
     $fs = [string]$info.FS
     if ($script:UsaFAT32) {
         if ($fs -ne 'FAT32') {
@@ -564,6 +578,9 @@ function Assert-FAT32($info) {
     } else {
         if ($fs -notin @('FAT32', 'exFAT')) {
             throw ("{0}: o pendrive esta em {1}. Com SistemaArquivos=exFAT ele precisa ser exFAT (ou FAT32). OPL precisa ser 1.2+ para exFAT." -f $info.Letra, $fs)
+        }
+        if ($fs -eq 'FAT32' -and $Maiores4GB -gt 0) {
+            throw ("{0}: o pendrive esta em FAT32 (limite de 4 GB) mas o modo e exFAT e ha {1} jogo(s) >4GB que nao cabem nele. Formate em exFAT (opcao 5) ou defina SistemaArquivos=FAT32 (esses jogos serao ignorados)." -f $info.Letra, $Maiores4GB)
         }
     }
 }
@@ -1662,7 +1679,7 @@ function Invoke-Gravar {
         Write-Host ("  conferindo {0}: ..." -f $l) -NoNewline
         try {
             $info = Assert-DestinoSeguro $l
-            Assert-FAT32 $info
+            Assert-FAT32 $info -Maiores4GB @($itens | Where-Object { [int64]$_.Length -gt $script:LimiteFAT32 }).Count
             [void](Ensure-PastaDestino $l)
             $est = Get-EstadoPendrive $l
             $extras = Get-ExtrasPendrive $l
@@ -2124,7 +2141,7 @@ function Invoke-Formatar {
 # ----------------------------------------------------------------------------
 
 function Invoke-Checagem {
-    Write-Secao 'CHECAGEM PS2 / FAT32'
+    Write-Secao ("CHECAGEM PS2 / {0}" -f $script:SistemaArquivos)
 
     $rows = @()
     $origemNome = ''
@@ -2230,7 +2247,7 @@ function Invoke-Checagem {
 
     $rel = Join-Path $script:LogDir ("checagem_{0:yyyyMMdd_HHmmss}.txt" -f (Get-Date))
     $linhas = @(
-        "Checagem PS2/FAT32 - $(Get-Date -Format s)",
+        "Checagem PS2/$($script:SistemaArquivos) - $(Get-Date -Format s)",
         "Origem: $origemNome",
         "Arquivos: $($rows.Count)  Tamanho: $(Format-GB $totalBytes)",
         "Pasta destino: $script:PastaDestino",
@@ -2545,10 +2562,10 @@ function Show-Ajuda {
 
   PASSO 2 - GRAVAR
      Conecte os pendrives e escolha a opcao 2.
-     O kit exige FAT32 (padrao) ou exFAT (SistemaArquivos=exFAT + OPL 1.2+);
-     usa a pasta DVD se ja existir ou a cria, e copia os jogos para ela.
-     SepararCD=Sim coloca jogos de CD numa pasta CD na raiz.
-     Aceita pendrive FAT32 e USB HDD/SSD (Fixed USB); MBR.
+     O kit usa exFAT (padrao; OPL 1.2+) ou FAT32 (SistemaArquivos=FAT32,
+     para OPL antigo); usa a pasta DVD se ja existir ou a cria, e copia os
+     jogos para ela. SepararCD=Sim coloca jogos de CD numa pasta CD na raiz.
+     Aceita pendrive removivel e USB HDD/SSD (Fixed USB); MBR.
      Mostra porcentagem, velocidade e tempo que falta. Ao terminar,
      apita e oferece ejetar os pendrives OK.
 
@@ -2564,17 +2581,17 @@ function Show-Ajuda {
 
   LIMITE DE 4 GB (IMPORTANTE)
      FAT32 nao aceita arquivo maior que 4 GB. Muitos jogos de DVD
-     passam desse tamanho. Opcoes:
-       - converter o jogo para USBExtreme com OPLUtil/USBUtil
-         (os arquivos ul.* devem ficar na RAIZ do pendrive), ou
-       - usar exFAT (suportado pelo OPL 1.2 ou mais novo).
-     O kit avisa e ignora esses arquivos na gravacao FAT32.
+     passam desse tamanho. Com exFAT (padrao, OPL 1.2+) nao ha limite:
+     os jogos >4GB sao gravados normalmente. No modo FAT32 o kit avisa e
+     ignora esses arquivos; converta para USBExtreme com OPLUtil/USBUtil
+     (os arquivos ul.* devem ficar na RAIZ do pendrive).
 
   FORMATAR (opcao 5)
-     Formata em FAT32 com particao MBR e cria a pasta DVD.
+     Formata no SistemaArquivos configurado (exFAT padrao; FAT32 na opcao 8)
+     com particao MBR e cria a pasta DVD.
      Precisa rodar como Administrador: use FORMATAR-COMO-ADMIN-PS2.bat.
      APAGA TUDO do pendrive. O Windows nao formata FAT32 acima de
-     32 GB; nesse caso use o programa FAT32 Format (guiformat).
+     32 GB; nesse caso use o programa FAT32 Format (guiformat) ou exFAT.
 
   MOTOR DE COPIA E BENCHMARK
      - Padrao: FileStream (estavel). Experimental: Robocopy (/J por arquivo).
@@ -2643,12 +2660,12 @@ function Show-Menu {
         Write-Host '   2 - Gravar pendrives (jogos na pasta DVD)'
         Write-Host '   3 - Verificar pendrives'
         Write-Host '   4 - Testar pendrive (velocidade e integridade)'
-        Write-Host '   5 - Formatar pendrive FAT32/MBR (precisa Admin)'
+        Write-Host ("   5 - Formatar pendrive {0}/MBR (precisa Admin)" -f $script:SistemaArquivos)
         Write-Host '   6 - Status das unidades'
         Write-Host '   7 - Recriar manifesto do mestre'
         Write-Host '   8 - Configurar kit (mestre, pasta destino, paralelo, verificacao)'
         Write-Host '   9 - Diagnostico'
-        Write-Host '   C - Checagem PS2/FAT32 (jogos >4GB, nomes, formatos)'
+        Write-Host '   C - Checagem PS2 (limite 4GB se FAT32, nomes, formatos)'
         Write-Host '   A - Ajuda'
         Write-Host '   0 - Sair'
         Write-Host ''

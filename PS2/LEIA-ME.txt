@@ -13,7 +13,7 @@ COMO USAR (3 PASSOS)
 
 2) GRAVAR
    - Conecte um pendrive/USB HDD por vez (padrao 1; da para usar ate 8 em paralelo na opcao 8).
-   - Opcao 2. O kit exige FAT32 (padrao) ou exFAT e copia os jogos para a pasta DVD.
+   - Opcao 2. O kit usa exFAT (padrao; OPL 1.2+) ou FAT32 e copia os jogos para a pasta DVD.
    - Escolha os pendrives (T = todos).
    - Acompanhe Total % (todos os jogos) e Jogo % (jogo atual), velocidade,
      tempo que falta, jogos gravados, faltando e falhas.
@@ -25,12 +25,12 @@ COMO USAR (3 PASSOS)
    - Verificar=Amostra compara SHA256 em 1 a cada 10 arquivos (e tamanho de todos).
    - Padrao: Nenhuma (nao rele os jogos depois de gravar).
 
-O MENU TEM: 1-9, C (checagem PS2/FAT32), A (ajuda), 0 (sair).
+O MENU TEM: 1-9, C (checagem PS2), A (ajuda), 0 (sair).
 
 O QUE O KIT FAZ
 
   - Usa um DIRETORIO JA EXISTENTE no PC como pasta mestre; usuario informa onde ela esta; NADA e copiado de pendrive; salva Master=; manifesto rapido (indice de nomes e tamanhos, sem ler os jogos).
-  - Grava os jogos em FAT32/MBR para a pasta DESTINO do pendrive.
+  - Grava os jogos em exFAT/MBR (padrao) ou FAT32/MBR para a pasta DESTINO do pendrive.
   - Usa a pasta dentro do pendrive se ja existir; senao, cria (padrao: DVD).
   - Copia os jogos como o Windows (buffer grande, sequencial) e por padrao NAO rele tudo depois (mais rapido).
   - Repete automaticamente 3 vezes um arquivo que falhe por erro transitorio do USB.
@@ -40,7 +40,7 @@ O QUE O KIT FAZ
   - Pula arquivos ja existentes com mesmo tamanho e data (retomada), sem reler o conteudo.
   - Opcao 8 (Configurar) tem "Adicionar mestre e kit as exclusoes do Windows Defender" (precisa Admin).
   - Testa velocidade e integridade do pendrive (opcao 4).
-  - Formata em FAT32/MBR (opcao 5, precisa Administrador).
+  - Formata no SistemaArquivos configurado (exFAT padrao) em MBR (opcao 5, precisa Administrador).
 
 PASTA DESTINO
 
@@ -53,8 +53,8 @@ PASTA DESTINO
 
 SISTEMA DE ARQUIVOS (FAT32 / exFAT)
 
-  Padrao SistemaArquivos=FAT32. Para usar exFAT (sem limite de 4GB e com
-  jogos >4GB), pendrive ja em exFAT + OPL 1.2+; defina SistemaArquivos=exFAT
+  Padrao SistemaArquivos=exFAT (OPL 1.2+; sem limite de 4GB, jogos >4GB
+  diretos). Para OPL antigo que so aceita FAT32, defina SistemaArquivos=FAT32
   na opcao 8 ou no config.ini. O kit exige FAT32 ou exFAT no pendrive.
 
 SEPARAR CD / DVD
@@ -69,13 +69,14 @@ USB HDD / SSD
   Aceita pendrive (Removable) e USB HDD/SSD (Fixed USB); nunca disco de
   sistema/boot nem unidade do sistema; limite de tamanho maior para USB
   fixo. FAT32 no Windows so formata ate 32GB; para >32GB use guiformat
-  ou exFAT (OPL 1.2+).
+  ou exFAT (padrao).
 
 LIMITE DE 4 GB (IMPORTANTE)
 
+  Com exFAT (padrao, OPL 1.2+) nao ha limite de 4 GB.
   O FAT32 nao aceita arquivo maior que 4 GB.
   Muitos jogos de PS2 (DVD5/DVD9) passam desse tamanho.
-  O kit detecta esses arquivos, avisa e nao os grava no pendrive FAT32.
+  No modo FAT32, o kit detecta esses arquivos, avisa e nao os grava.
   Opcoes recomendadas para jogos >4 GB:
     - Converter para USBExtreme com OPLUtil/USBUtil.
       (arquivos ul.* devem ficar na RAIZ do pendrive).
@@ -95,7 +96,7 @@ REQUISITOS
 
   - Windows 10 ou 11 (PowerShell 5.1 vem junto).
   - Pasta mestre (diretorio ja existente no PC) com os jogos; espaco nao precisa duplicar (nada copiado).
-  - Pendrive em FAT32 para uso (o kit usa FAT32/MBR por padrao).
+  - Pendrive em exFAT (padrao; OPL 1.2+) ou FAT32 (SistemaArquivos=FAT32).
 
 DICAS
 

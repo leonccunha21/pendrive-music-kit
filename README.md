@@ -11,7 +11,7 @@ Nao precisa instalar nada: usa o PowerShell que ja vem no Windows 10/11.
 ## Versao PS2 (jogos)
 
 Existe uma versao separada do kit para gravar jogos de PS2 (para usar com o
-Open PS2 Loader) em pendrive **FAT32** (padrao) ou **exFAT** (OPL 1.2+).
+Open PS2 Loader) em pendrive **exFAT** (padrao; OPL 1.2+) ou **FAT32** (OPL antigo).
 
 - Arquivo principal: `PS2/DuplicarPendrivePS2.ps1` (menu proprio).
 - Abre em: `ABRIR-KIT-PS2.bat` (raiz) ou `PS2/ABRIR-KIT-PS2.bat`.
@@ -21,10 +21,10 @@ Resumo do fluxo novo:
 1. **Preparar**: aponte a **localizacao da pasta de jogos que ja existe**
    (mestre; ISO/ZSO) - nada e copiado por padrao; o kit gera o manifesto
    (nada copiado de pendrive; pasta ja existente no PC). 
-2. **Gravar** nos pendrives, que ficam formatados em FAT32/MBR.
+2. **Gravar** nos pendrives, que ficam formatados no `SistemaArquivos` configurado (padrao **exFAT**/MBR; **FAT32** para OPL antigo).
 3. Os jogos sao copiados para a pasta **DVD** no pendrive (padrao; configurar
    em `PastaDestino` no `config.ini`). Se `DVD` ja existir, usa a existente;
-   senao, cria. `SistemaArquivos=FAT32` (padrao) ou `exFAT`; `SepararCD=Sim`
+   senao, cria. `SistemaArquivos=exFAT` (padrao) ou `FAT32`; `SepararCD=Sim`
    separa jogos de CD (subpasta `CD`) de DVD. Aceita pendrive e **USB HDD/SSD**.
    Copia com buffer de 8 MB, repete arquivo com falha, pre-aloca tamanho,
    retoma por tamanho+data e grava checkpoint; impede suspensao do PC.
@@ -39,10 +39,10 @@ Resumo do fluxo novo:
    copia, total, bytes gravados e MB/s medio. Use opcao 4 (teste 256MB) para
    medir gargalo real antes de trocar motor/buffer.
 
-Ponto importante: em **FAT32 nao ha arquivo acima de 4 GB**, e muitos jogos de
-PS2 passam desse limite. O kit detecta e avisa; para esses jogos use USBExtreme
-(OPLUtil/USBUtil, com os arquivos `ul.*` na raiz), **exFAT** (OPL 1.2+ +
-`SistemaArquivos=exFAT`, sem limite de 4 GB).
+Ponto importante: com **exFAT** (padrao, OPL 1.2+) nao ha limite de 4 GB —
+jogos DVD9 gravam direto. Em **FAT32** nao ha arquivo acima de 4 GB: o kit
+detecta e avisa, e para esses jogos use USBExtreme (OPLUtil/USBUtil, com os
+arquivos `ul.*` na raiz) ou volte para exFAT.
 
 Guia completo: `PS2/LEIA-ME.txt`.
 
@@ -51,8 +51,8 @@ Guia completo: `PS2/LEIA-ME.txt`.
 Clique duas vezes em **ABRIR-KIT.bat**.
 
 ```
-   Mestre   : C:\PendriveMaster
-              3188 arquivos, 14,38 GB - manifesto OK
+   Mestre   : C:\Users\Leo\Desktop\PendriveMaster
+              3214 arquivos, 14,46 GB - manifesto OK
    Pendrives: F:, G:
 
    1 - Preparar mestre (copia a origem para o SSD, uma vez)
@@ -65,6 +65,7 @@ Clique duas vezes em **ABRIR-KIT.bat**.
    8 - Configurar kit (pasta do mestre, paralelo, verificacao)
    9 - Diagnostico
    C - Compatibilidade FAT32/radio (pre-checagem)
+   O - Organizador de musicas (limpar nomes, duplicatas, Title Case)
    A - Ajuda
    0 - Sair
 ```
@@ -73,7 +74,7 @@ Clique duas vezes em **ABRIR-KIT.bat**.
 
 1. Conecte o pendrive com a colecao original.
 2. Opcao **1**. O kit lista as unidades e sugere a que tem mais conteudo.
-3. Ele copia tudo para `C:\PendriveMaster` e gera o `manifest.csv` com SHA256.
+3. Ele copia tudo para a pasta mestre (padrao: `Area de Trabalho\PendriveMaster` do usuario; mude com a opcao 8 ou `-Master`) e gera o `manifest.csv` com SHA256.
 
 Depois disso o pendrive original pode ser desconectado.
 
@@ -104,7 +105,8 @@ Depois disso o pendrive original pode ser desconectado.
 
 Opcao **3**. Le cada pendrive e compara **tamanho + SHA256** de cada arquivo
 com o manifesto. E o teste que pega pendrive falsificado, corrompido ou copia
-incompleta.
+incompleta. Com `Verificar=Amostra` ele confere o tamanho de todos os arquivos
+e o SHA256 de 1 em cada 10 (bem mais rapido, quase tao bom).
 
 ### 4. Testar pendrive
 
@@ -119,6 +121,18 @@ Opcao **C** faz uma pre-checagem da colecao: total de itens (alerta se passar de
 ~999, limite comum em radios antigos), nomes invalidos no FAT32, caminhos muito
 longos e formatos que alguns radios nao tocam (.m4a/.wma/.aac/.flac/.ogg/.wav).
 Gera relatorio em `logs\compatibilidade_*.txt`.
+
+### Organizador de musicas (opcao O)
+
+Abre o `organizador-musicas\HUD_Musicas.bat` (ou `ABRIR-ORGANIZADOR.bat` na raiz
+do kit). Ele limpa numeros/prefixos dos nomes das pastas e das faixas, remove
+duplicatas e padroniza Title Case na colecao, **antes** de preparar o mestre.
+
+- Faca backup antes: o script 03 apaga duplicatas de verdade.
+- Se algum arquivo ficar sem extensao (versoes antigas do organizador tinham
+  esse bug, ja corrigido), a opcao **23** do HUD (`restaurar_extensoes.ps1`)
+  devolve o `.mp3` conferindo o cabecalho ID3/MPEG do arquivo.
+- Linha de comando: `.\DuplicarPendrive.ps1 -Modo Organizador`.
 
 ### 5. Formatar (FAT32/MBR)
 
@@ -209,7 +223,7 @@ para verificar. Em lotes de 4 a 6 pendrives, 10 pendrives ficam em ~1h30 a 2h.
 
 ## Arquivos gerados
 
-- `C:\PendriveMaster` - copia mestre no SSD.
+- `Area de Trabalho\PendriveMaster` (padrao; configuravel) - copia mestre no SSD.
 - `manifest.csv` - caminho, tamanho e SHA256 de cada arquivo.
 - `config.ini` - configuracao do kit.
 - `logs\preparar_*.log` - resumo da copia mestre.
@@ -222,7 +236,7 @@ para verificar. Em lotes de 4 a 6 pendrives, 10 pendrives ficam em ~1h30 a 2h.
 ## ZIPs portateis
 
 - `PendriveKit-Portatil.zip` - inclui o kit + `manifest.csv` desta colecao (bom para verificar esta mesma colecao em outro PC; para gravar, leve tambem a pasta mestre ou rode Preparar).
-- `PendriveKit-Portatil-LIMPO.zip` - so o programa/config padrao/LEIA-ME, sem manifesto nem dados da colecao. Ideal para levar para outro PC e usar com outra colecao.
+- `PendriveKit-Portatil-LIMPO.zip` - so o programa/config padrao/LEIA-ME, sem manifesto nem dados da colecao. Ideal para levar para outro PC e usar com outra colecao. Gerado automaticamente pelo CI a cada tag `v*` (aba Releases); o Portatil com manifesto continua manual, porque o `manifest.csv` nao vai para o git.
 
 ## Se algo falhar
 

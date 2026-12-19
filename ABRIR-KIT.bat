@@ -9,5 +9,6 @@ if errorlevel 1 (
     exit /b 1
 )
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0DuplicarPendrive.ps1" -Modo Menu
-if errorlevel 1 pause
-exit /b 0
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" pause
+exit /b %RC%
